@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 
 data class ConnectionConfig(val host: String, val port: Int, val user: String, val password: String, val knownHostLines: String)
 data class VerifiedHostKey(val hosts: String, val algorithm: String, val sha256Fingerprint: String)
-data class SavedConnectionProfile(val host: String = "<jetson-address>", val port: Int = 22, val user: String = "af", val knownHostLines: String = "", val password: String = "")
+data class SavedConnectionProfile(val host: String = "", val port: Int = 22, val user: String = "", val knownHostLines: String = "", val password: String = "")
 
 class DashboardApiException(val statusCode: Int, val apiCode: String?, override val message: String, val payload: JSONObject) : IllegalStateException(message)
 class DashboardTransportException(val stage: String, override val message: String, cause: Throwable? = null) :
@@ -58,7 +58,7 @@ private fun verifiedHostKeyAlgorithms(config: ConnectionConfig): String? {
 @Suppress("DEPRECATION")
 class ConnectionProfileStore(context: Context) {
     private val preferences = EncryptedSharedPreferences.create(context, "audi_verified_ssh_profile", MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(), EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-    fun load() = SavedConnectionProfile(preferences.getString("host", "<jetson-address>").orEmpty(), preferences.getInt("port", 22), preferences.getString("user", "af").orEmpty(), preferences.getString("known_hosts", "").orEmpty(), preferences.getString("password", "").orEmpty())
+    fun load() = SavedConnectionProfile(preferences.getString("host", "").orEmpty(), preferences.getInt("port", 22), preferences.getString("user", "").orEmpty(), preferences.getString("known_hosts", "").orEmpty(), preferences.getString("password", "").orEmpty())
     fun saveVerified(config: ConnectionConfig, savePassword: Boolean) { preferences.edit().putString("host", config.host.trim()).putInt("port", config.port).putString("user", config.user.trim()).putString("known_hosts", normalizedKnownHosts(config.knownHostLines)).apply { if (savePassword) putString("password", config.password) else remove("password") }.apply() }
 }
 
@@ -68,7 +68,7 @@ class SshDashboardClient(private val filesDir: File) {
     private var localPort: Int = -1
     private val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
     @Synchronized fun connect(config: ConnectionConfig) {
-        disconnect(); require(config.host.isNotBlank()) { "Jetson IP address or hostname is required." }; require(config.user.isNotBlank()) { "SSH username is required." }; require(config.port in 1..65535) { "SSH port must be between 1 and 65535." }
+        disconnect(); require(config.host.isNotBlank()) { "Jetson IP address or hostname is required." }; require(config.user.isNotBlank()) { "SSH username is required." }; require(config.password.isNotEmpty()) { "SSH password is required. This client does not load private-key files." }; require(config.port in 1..65535) { "SSH port must be between 1 and 65535." }
         File(filesDir, "known_hosts").apply { writeText(normalizedKnownHosts(config.knownHostLines)) }.also { knownHosts ->
             val jsch = JSch().apply { setKnownHosts(knownHosts.absolutePath) }
             try {
@@ -76,7 +76,9 @@ class SshDashboardClient(private val filesDir: File) {
                 val next = jsch.getSession(config.user.trim(), config.host.trim(), config.port).apply {
                     setPassword(config.password)
                     setConfig("StrictHostKeyChecking", "yes")
-                    setConfig("PreferredAuthentications", "publickey,password,keyboard-interactive")
+                    // The app has no private-key file UI. Do not advertise public-key authentication
+                    // before password authentication, which caused misleading publickey,password failures.
+                    setConfig("PreferredAuthentications", "password,keyboard-interactive")
                     // Negotiate only host-key types the operator supplied for this endpoint.
                     // ECDSA is preferred when it is also independently verified and known to work.
                     verifiedAlgorithms?.let { setConfig("server_host_key", it) }
@@ -90,14 +92,19 @@ class SshDashboardClient(private val filesDir: File) {
     fun connected() = session?.isConnected == true && localPort > 0
     fun getStatus(): JSONObject = request("GET", "/api/status", null)
     fun post(path: String, body: JSONObject = JSONObject()): JSONObject = request("POST", path, body)
-    private fun request(method: String, path: String, body: JSONObject?): JSONObject {
+    /** Motion requests fail fast rather than accumulating behind a delayed tunnel request. */
+    fun postMotion(path: String, body: JSONObject): JSONObject = request("POST", path, body, 150)
+    /** Neutral and E-stop bypass the normal motion queue at the caller. */
+    fun postSafety(path: String): JSONObject = request("POST", path, JSONObject(), 750)
+    private fun request(method: String, path: String, body: JSONObject?, callTimeoutMs: Long? = null): JSONObject {
         if (!connected()) throw DashboardTransportException(
             "ssh", "SSH session or local port forward is not connected."
         )
         val builder = Request.Builder().url("http://127.0.0.1:$localPort$path")
         if (method == "POST") builder.post((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType()))
         try {
-            http.newCall(builder.build()).execute().use { response ->
+            val requestClient = callTimeoutMs?.let { http.newBuilder().callTimeout(it, TimeUnit.MILLISECONDS).build() } ?: http
+            requestClient.newCall(builder.build()).execute().use { response ->
                 val content = response.body?.string().orEmpty(); val payload = runCatching { JSONObject(content.ifBlank { "{}" }) }.getOrDefault(JSONObject())
                 if (!response.isSuccessful) throw DashboardApiException(response.code, payload.optString("code").ifBlank { null }, payload.optString("error").ifBlank { "Dashboard HTTP ${response.code}" }, payload)
                 return payload
@@ -123,7 +130,7 @@ class SshDashboardClient(private val filesDir: File) {
                 }
             }
             raw.contains("Algorithm negotiation fail", true) -> "No compatible SSH host-key algorithm. The app accepts verified ED25519, ECDSA, and RSA keys. Server detail: $raw"
-            raw.contains("Auth fail", true) -> "SSH authentication failed after host-key verification. Check username/password. Server detail: $raw"
+            raw.contains("Auth fail", true) -> "SSH password authentication failed after host-key verification. Re-enter the current username and password; save it only if desired. Server detail: $raw"
             else -> "SSH connection failed: $raw"
         }
     }

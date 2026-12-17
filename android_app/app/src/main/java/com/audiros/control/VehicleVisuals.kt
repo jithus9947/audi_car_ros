@@ -38,13 +38,13 @@ import kotlin.math.max
 private enum class LightZone { HEADLIGHT, BRAKE, REVERSE, LEFT_INDICATOR, RIGHT_INDICATOR }
 
 @Composable
-fun AutomotiveLightsCard(lights: BackendLights, request: LightRequestState, onLight: (Int) -> Unit) {
+fun AutomotiveLightsCard(lights: BackendLights, request: LightRequestState, controllerReady: Boolean, onLight: (Int) -> Unit) {
     val mask = lights.mask
     val blink = rememberInfiniteTransition(label = "indicatorBlink").animateFloat(
         initialValue = 1f, targetValue = .18f,
         animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "indicatorAlpha"
     ).value
-    val ready = mask != null
+    val ready = controllerReady && mask != null
     fun active(bit: Int) = mask?.let { it and bit != 0 } ?: false
     fun toggle(bit: Int) { if (mask != null) onLight(mask xor bit) }
     fun hazard() { if (mask != null) onLight(if ((mask and 0x18) == 0x18) mask and 0x18.inv() else mask or 0x18) }
@@ -99,7 +99,7 @@ private fun LightControls(
             if (row.size == 1) Spacer(Modifier.weight(1f))
         }
     }
-    if (!enabled) Text("Waiting for authoritative /api/status lights.mask; controls stay disabled to avoid optimistic state.", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
+    if (!enabled) Text("Lights require a ready controller and authoritative /api/status lights.mask; controls stay disabled to avoid optimistic state.", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
 }
 private data class LightControl(val label: String, val active: Boolean, val icon: ImageVector, val action: () -> Unit)
 
@@ -206,22 +206,27 @@ private fun ultrasonicText(reading: UltrasonicReading): Pair<String, String> = w
 }
 
 @Composable
-fun BatteryCards(values: Map<String, Double>) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    BatteryCard("Actuator battery", "2S nominal 7.4 V • ESC / wheel motor", "actuator", listOf("actuator_cell1", "actuator_cell2"), values)
-    BatteryCard("System battery", "6S nominal 22.2 V • Jetson / vehicle electronics", "sensors", (1..6).map { "sensors_cell$it" }, values)
+fun BatteryCards(values: Map<String, Double>, monitoring: Map<String, String>) = Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    BatteryCard("Actuator battery", "2S nominal 7.4 V • ESC / wheel motor", "actuator", listOf("actuator_cell1", "actuator_cell2"), values, monitoring["actuator"] ?: "externally_monitored")
+    BatteryCard("System battery", "6S nominal 22.2 V • Jetson / vehicle electronics", "sensors", (1..6).map { "sensors_cell$it" }, values, monitoring["system"] ?: "unavailable")
 }
 
 @Composable
-private fun BatteryCard(title: String, description: String, totalKey: String, cellKeys: List<String>, values: Map<String, Double>) = Card(colors = CardDefaults.cardColors(containerColor = AudiPanel)) {
+private fun BatteryCard(title: String, description: String, totalKey: String, cellKeys: List<String>, values: Map<String, Double>, monitoring: String) = Card(colors = CardDefaults.cardColors(containerColor = AudiPanel)) {
     val cells = cellKeys.map { values[it] }
     val known = cells.filterNotNull().filter { it.isFinite() && it > 0.0 }
     val imbalance = if (known.size == cellKeys.size) known.max() - known.min() else null
     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium); Text(description, style = MaterialTheme.typography.bodySmall)
-        Text("Total raw reading: ${values[totalKey]?.let { "%.3f V".format(it) } ?: "waiting / unavailable"}")
-        cellKeys.forEachIndexed { index, key -> CellVoltageBar("Cell ${index + 1}", values[key]) }
-        Text("Raw cell imbalance: ${imbalance?.let { "%.3f V".format(it) } ?: "unavailable"}")
-        Text("Measurement status: ${if (known.size == cellKeys.size) "raw values present — validity unverified" else "incomplete / unavailable"}. No battery percentage is calculated.", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
+        if (monitoring == "externally_monitored") {
+            Text("Measurement: externally monitored / unavailable in dashboard telemetry.", color = AudiMuted)
+            Text("No voltage, cells, or battery percentage is fabricated.", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
+        } else {
+            Text("Total raw reading: ${values[totalKey]?.let { "%.3f V".format(it) } ?: "waiting / unavailable"}")
+            cellKeys.forEachIndexed { index, key -> CellVoltageBar("Cell ${index + 1}", values[key]) }
+            Text("Raw cell imbalance: ${imbalance?.let { "%.3f V".format(it) } ?: "unavailable"}")
+            Text("Measurement status: $monitoring. ${if (known.size == cellKeys.size) "Raw values present" else "Incomplete / unavailable"}. No battery percentage is calculated.", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
+        }
     }
 }
 
