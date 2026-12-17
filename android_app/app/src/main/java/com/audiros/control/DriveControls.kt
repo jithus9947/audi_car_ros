@@ -195,7 +195,7 @@ private fun EmergencyRecoveryCard(status: String, backendReportsReady: Boolean, 
             onClick = onAcknowledgeRecovery,
             enabled = backendReportsReady,
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xff7A3A40), contentColor = Color.White),
-        ) { Text("I COMPLETED PHYSICAL RECOVERY") }
+        ) { Text("CONFIRM CONTROLLER REACTIVATED") }
     }
 }
 

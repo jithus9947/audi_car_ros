@@ -106,7 +106,7 @@ private data class LightControl(val label: String, val active: Boolean, val icon
 private fun AutomotiveVehicleCanvas(
     headlights: Boolean, brakes: Boolean, reverse: Boolean, left: Boolean, right: Boolean,
     blink: Float, onTap: (LightZone) -> Unit,
-) = Canvas(Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 320.dp).pointerInput(Unit) {
+) = Canvas(Modifier.fillMaxWidth().height(340.dp).pointerInput(Unit) {
     detectTapGestures { point ->
         val width = size.width; val height = size.height; val leftSide = point.x < width * .5f
         when {
@@ -149,7 +149,7 @@ fun UltrasonicVehicleCard(distances: Map<String, Double>, ageS: Double?) = Card(
     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Installed ultrasonic sensors — top view", style = MaterialTheme.typography.titleMedium)
         Text("Five verified rear/side channels only • ${ageS?.let { "age %.2f s".format(it) } ?: "no received sample"}. Sectors are distance-scaled visual aids, not calibrated collision-warning geometry.", style = MaterialTheme.typography.bodySmall)
-        Canvas(Modifier.fillMaxWidth().heightIn(min = 250.dp, max = 300.dp).clipToBounds()) {
+        Canvas(Modifier.fillMaxWidth().height(330.dp).clipToBounds()) {
             val cx = size.width / 2f
             val bodyW = minOf(size.width * .42f, size.height * .42f)
             val bodyH = minOf(size.height * .56f, bodyW * 1.65f)
