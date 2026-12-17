@@ -1,6 +1,5 @@
 package com.audiros.control
 
-import android.graphics.Paint
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -23,11 +22,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -107,7 +106,7 @@ private data class LightControl(val label: String, val active: Boolean, val icon
 private fun AutomotiveVehicleCanvas(
     headlights: Boolean, brakes: Boolean, reverse: Boolean, left: Boolean, right: Boolean,
     blink: Float, onTap: (LightZone) -> Unit,
-) = Canvas(Modifier.fillMaxWidth().height(340.dp).pointerInput(Unit) {
+) = Canvas(Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 320.dp).pointerInput(Unit) {
     detectTapGestures { point ->
         val width = size.width; val height = size.height; val leftSide = point.x < width * .5f
         when {
@@ -121,7 +120,11 @@ private fun AutomotiveVehicleCanvas(
         }
     }
 }) {
-    val cx = size.width / 2; val bodyW = size.width * .48f; val bodyH = size.height * .76f; val leftX = cx - bodyW / 2; val topY = size.height * .12f
+    val cx = size.width / 2
+    val bodyW = minOf(size.width * .52f, size.height * .46f)
+    val bodyH = minOf(size.height * .70f, bodyW * 1.68f)
+    val leftX = cx - bodyW / 2
+    val topY = (size.height - bodyH) / 2f
     drawRoundRect(Color(0xff343B47), Offset(leftX, topY), Size(bodyW, bodyH), cornerRadius = androidx.compose.ui.geometry.CornerRadius(55f, 55f), style = Stroke(7f))
     drawRoundRect(Color(0xff202630), Offset(leftX + 20f, topY + 50f), Size(bodyW - 40f, bodyH * .40f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(30f, 30f))
     listOf(topY + bodyH * .22f, topY + bodyH * .68f).forEach { y ->
@@ -130,7 +133,7 @@ private fun AutomotiveVehicleCanvas(
     fun lamp(rect: Rect, color: Color, active: Boolean, alpha: Float = 1f) { drawRoundRect(color.copy(alpha = if (active) alpha else .16f), rect.topLeft, rect.size, cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f)) }
     lamp(Rect(leftX + bodyW * .13f, topY + 14f, leftX + bodyW * .36f, topY + 38f), Color.White, headlights); lamp(Rect(leftX + bodyW * .64f, topY + 14f, leftX + bodyW * .87f, topY + 38f), Color.White, headlights)
     lamp(Rect(leftX + 2f, topY, leftX + bodyW * .14f, topY + 19f), AudiAmber, left, blink); lamp(Rect(leftX + bodyW * .86f, topY, leftX + bodyW - 2f, topY + 19f), AudiAmber, right, blink)
-    val rear = topY + bodyH - 34f
+    val rear = topY + bodyH - 46f
     lamp(Rect(leftX + bodyW * .10f, rear, leftX + bodyW * .31f, rear + 23f), AudiRed, brakes); lamp(Rect(leftX + bodyW * .69f, rear, leftX + bodyW * .90f, rear + 23f), AudiRed, brakes)
     lamp(Rect(leftX + bodyW * .37f, rear, leftX + bodyW * .47f, rear + 23f), Color.White, reverse); lamp(Rect(leftX + bodyW * .53f, rear, leftX + bodyW * .63f, rear + 23f), Color.White, reverse)
     lamp(Rect(leftX, rear + 20f, leftX + bodyW * .13f, rear + 38f), AudiAmber, left, blink); lamp(Rect(leftX + bodyW * .87f, rear + 20f, leftX + bodyW, rear + 38f), AudiAmber, right, blink)
@@ -146,38 +149,64 @@ fun UltrasonicVehicleCard(distances: Map<String, Double>, ageS: Double?) = Card(
     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Installed ultrasonic sensors — top view", style = MaterialTheme.typography.titleMedium)
         Text("Five verified rear/side channels only • ${ageS?.let { "age %.2f s".format(it) } ?: "no received sample"}. Sectors are distance-scaled visual aids, not calibrated collision-warning geometry.", style = MaterialTheme.typography.bodySmall)
-        Canvas(Modifier.fillMaxWidth().height(330.dp)) {
-            val cx = size.width / 2; val bodyW = size.width * .40f; val bodyH = size.height * .62f
-            val left = cx - bodyW / 2; val top = size.height * .14f
-            val textPaint = Paint().apply { color = android.graphics.Color.WHITE; textSize = 30f; textAlign = Paint.Align.CENTER; isAntiAlias = true }
-            val subPaint = Paint().apply { color = android.graphics.Color.LTGRAY; textSize = 21f; textAlign = Paint.Align.CENTER; isAntiAlias = true }
+        Canvas(Modifier.fillMaxWidth().heightIn(min = 250.dp, max = 300.dp).clipToBounds()) {
+            val cx = size.width / 2f
+            val bodyW = minOf(size.width * .42f, size.height * .42f)
+            val bodyH = minOf(size.height * .56f, bodyW * 1.65f)
+            val left = cx - bodyW / 2f
+            val top = size.height * .10f
             drawRoundRect(Color(0xff343B47), Offset(left, top), Size(bodyW, bodyH), cornerRadius = androidx.compose.ui.geometry.CornerRadius(44f, 44f), style = Stroke(6f))
             drawRoundRect(Color(0xff202630), Offset(left + bodyW * .13f, top + bodyH * .07f), Size(bodyW * .74f, bodyH * .33f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(26f, 26f))
-            drawLine(AudiBlue.copy(alpha = .6f), Offset(cx - 18f, top + 15f), Offset(cx + 18f, top + 15f), 5f)
+            // Front is at the top. The arrow is an orientation marker only.
+            drawLine(AudiBlue.copy(alpha = .8f), Offset(cx, top - 18f), Offset(cx, top + 15f), 5f)
+            drawLine(AudiBlue.copy(alpha = .8f), Offset(cx, top - 18f), Offset(cx - 9f, top - 7f), 5f)
+            drawLine(AudiBlue.copy(alpha = .8f), Offset(cx, top - 18f), Offset(cx + 9f, top - 7f), 5f)
             val sensors = mapOf(
-                "side_left" to Offset(left, top + bodyH * .50f), "side_right" to Offset(left + bodyW, top + bodyH * .50f),
-                "rear_center_left" to Offset(left + bodyW * .18f, top + bodyH), "rear_center" to Offset(cx, top + bodyH), "rear_center_right" to Offset(left + bodyW * .82f, top + bodyH)
-            )
-            val labels = mapOf(
-                "side_left" to Offset(left - 78f, top + bodyH * .47f), "side_right" to Offset(left + bodyW + 78f, top + bodyH * .47f),
-                "rear_center_left" to Offset(left - 40f, top + bodyH + 74f), "rear_center" to Offset(cx, top + bodyH + 96f), "rear_center_right" to Offset(left + bodyW + 40f, top + bodyH + 74f)
+                "side_left" to Offset(left, top + bodyH * .50f),
+                "side_right" to Offset(left + bodyW, top + bodyH * .50f),
+                "rear_center_left" to Offset(left + bodyW * .18f, top + bodyH),
+                "rear_center" to Offset(cx, top + bodyH),
+                "rear_center_right" to Offset(left + bodyW * .82f, top + bodyH),
             )
             sensors.forEach { (name, point) ->
-                val reading = readings.getValue(name); val color = ultrasonicColor(reading.state, reading.valueM)
-                val radius = if (reading.state == UltrasonicState.VALID) ((reading.valueM!!.toFloat() / 4f).coerceIn(.04f, 1f) * minOf(size.width, size.height) * .43f) else 22f
-                val rear = name.startsWith("rear")
-                drawArc(color.copy(alpha = if (reading.state == UltrasonicState.VALID) .20f else .08f), if (rear) 35f else -55f, 110f, true, point - Offset(radius, radius), Size(radius * 2, radius * 2))
+                val reading = readings.getValue(name)
+                val color = ultrasonicColor(reading.state, reading.valueM)
+                val desiredRadius = if (reading.state == UltrasonicState.VALID) {
+                    (reading.valueM!!.toFloat() / 4f).coerceIn(.04f, 1f) * minOf(size.width, size.height) * .34f
+                } else 18f
+                // Canvas angles are clockwise from the right: left=180°, right=0°, rear=90°.
+                val (startAngle, maxRadius) = when (name) {
+                    "side_left" -> 145f to (point.x - 16f)
+                    "side_right" -> -35f to (size.width - point.x - 16f)
+                    else -> 55f to (size.height - point.y - 16f)
+                }
+                val radius = minOf(desiredRadius, maxRadius.coerceAtLeast(14f))
+                drawArc(
+                    color.copy(alpha = if (reading.state == UltrasonicState.VALID) .22f else .10f),
+                    startAngle,
+                    70f,
+                    true,
+                    point - Offset(radius, radius),
+                    Size(radius * 2f, radius * 2f),
+                )
                 drawCircle(color, 12f, point)
-                val label = ultrasonicText(reading)
-                val labelPoint = labels.getValue(name)
-                drawContext.canvas.nativeCanvas.drawText(label.first, labelPoint.x, labelPoint.y, textPaint)
-                drawContext.canvas.nativeCanvas.drawText(label.second, labelPoint.x, labelPoint.y + 24f, subPaint)
             }
         }
-        installed.forEach { name ->
-            val reading = readings.getValue(name)
-            val display = ultrasonicText(reading)
-            Text("${name.replace('_', ' ')}: ${display.first} ${display.second}", color = ultrasonicColor(reading.state, reading.valueM), style = MaterialTheme.typography.bodyMedium)
+        // Numerical values live outside the Canvas so distance text never intersects a sector.
+        installed.chunked(2).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { name ->
+                    val reading = readings.getValue(name)
+                    val display = ultrasonicText(reading)
+                    Text(
+                        "${name.replace('_', ' ')}: ${display.first} ${display.second}",
+                        color = ultrasonicColor(reading.state, reading.valueM),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
         }
         Text("Valid range reference: 0.05–4.00 m. Negative/raw sentinel, missing, stale, and out-of-range samples are not presented as obstacle distances.", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
     }

@@ -1,22 +1,40 @@
 package com.audiros.control
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sign
+import kotlin.math.sin
 
+private const val THROTTLE_DEAD_ZONE = .03f
+private const val STEERING_DEAD_ZONE = .02f
+
+/**
+ * The drive page deliberately has no scrolling. Both touch canvases are placed in a parent with a
+ * measured height, so their input geometry cannot collapse when the page is embedded in Scaffold.
+ */
 @Composable
 fun RcDriveDashboard(
     throttle: Float,
@@ -27,6 +45,10 @@ fun RcDriveDashboard(
     throttleEnabled: Boolean,
     state: String,
     reason: String?,
+    drivingReady: Boolean,
+    motionStatus: String,
+    emergencyStopActive: Boolean,
+    eStopStatus: String,
     throttleLocked: Boolean,
     command: BackendCommand,
     steeringState: BackendSteering?,
@@ -35,49 +57,106 @@ fun RcDriveDashboard(
     onThrottle: (Float) -> Unit,
     onSteering: (Float) -> Unit,
     onNeutral: () -> Unit,
+    onAcknowledgeRecovery: () -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().padding(14.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         val landscape = maxWidth > maxHeight
-        val controllerReady = state.equals("ready", ignoreCase = true)
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val twoColumn = maxWidth >= 350.dp
+        val reserved = if (landscape) 150.dp else 176.dp
+        val controlHeight = (maxHeight - reserved).coerceAtMost(440.dp)
+        val usable = twoColumn && controlHeight >= if (landscape) 190.dp else 280.dp
+        val controllerReady = drivingReady
+
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RcSummaryCard(
-                    title = "Measured speed",
+                    title = "MEASURED SPEED",
                     value = measuredSpeedText(speed.vehicleMps, ages["speed_vehicle"]),
                     detail = measuredSpeedDetail(speed.vehicleMps, ages["speed_vehicle"]),
                     modifier = Modifier.weight(1f),
                 )
                 RcSummaryCard(
-                    title = "Controller",
-                    value = state.replaceFirstChar { it.uppercase() },
-                    detail = reason ?: when {
-                        !controllerReady -> "Driving unavailable"
-                        throttleLocked -> "Steering ready • throttle locked"
-                        else -> "Ready for fresh touch input"
+                    title = "THROTTLE LIMIT",
+                    value = if (throttleLimit > 0f) "±${"%.1f".format(throttleLimit)}%" else "—",
+                    detail = when {
+                        emergencyStopActive -> "Recovery required"
+                        !controllerReady -> reason ?: "Controller unavailable"
+                        throttleLocked -> "Backend throttle lock active"
+                        else -> "Dynamic backend limit"
                     },
-                    healthy = controllerReady,
-                    modifier = Modifier.weight(1f),
+                    healthy = controllerReady && !throttleLocked && !emergencyStopActive,
+                    modifier = Modifier.weight(.78f),
                 )
             }
-            if (landscape) {
-                Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    RcThrottlePanel(throttle, throttleLimit, throttleEnabled, Modifier.weight(.47f).fillMaxHeight(), onThrottle)
-                    RcSteeringPanel(steering, steeringLimit, steeringEnabled, steeringState, command, Modifier.weight(.53f).fillMaxHeight(), onSteering)
+            Text(
+                when {
+                    emergencyStopActive -> "Emergency stop active — driving controls are disabled until manual recovery is acknowledged."
+                    !controllerReady -> reason ?: "Controller is not ready or neutral handshake is pending; driving controls are disabled."
+                    throttleLocked -> "Steering is available. Backend throttle lock remains active."
+                    else -> "Ready for fresh touch input • controller timeout protections active"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (controllerReady) AudiMuted else AudiAmber,
+                maxLines = 1,
+            )
+            Text(motionStatus, style = MaterialTheme.typography.bodySmall, color = if (emergencyStopActive) AudiRed else AudiMuted, maxLines = 2)
+
+            if (emergencyStopActive || state.equals("stopped", ignoreCase = true)) {
+                EmergencyRecoveryCard(eStopStatus, state.equals("ready", ignoreCase = true), onAcknowledgeRecovery)
+            }
+
+            if (usable) {
+                Row(
+                    Modifier.fillMaxWidth().height(controlHeight),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RcThrottlePanel(
+                        value = throttle,
+                        limit = throttleLimit,
+                        enabled = throttleEnabled && !emergencyStopActive,
+                        modifier = Modifier.weight(.34f).fillMaxHeight(),
+                        onChange = onThrottle,
+                    )
+                    RcSteeringPanel(
+                        value = steering,
+                        limit = steeringLimit,
+                        enabled = steeringEnabled && !emergencyStopActive,
+                        steering = steeringState,
+                        command = command,
+                        modifier = Modifier.weight(.66f).fillMaxHeight(),
+                        onChange = onSteering,
+                    )
                 }
             } else {
-                Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    RcThrottlePanel(throttle, throttleLimit, throttleEnabled, Modifier.fillMaxWidth().weight(1f), onThrottle)
-                    RcSteeringPanel(steering, steeringLimit, steeringEnabled, steeringState, command, Modifier.fillMaxWidth().weight(1f), onSteering)
+                Card(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    colors = CardDefaults.cardColors(containerColor = AudiPanelRaised),
+                ) {
+                    Column(
+                        Modifier.fillMaxSize().padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text("Driving controls need more display space", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Rotate the device or reduce display/font scaling. Motion controls stay disabled rather than shrinking into unsafe touch targets.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AudiMuted,
+                        )
+                    }
                 }
             }
+
             Button(
                 onClick = onNeutral,
-                modifier = Modifier.fillMaxWidth().height(54.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xff3B495E), contentColor = Color.White),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xff465A78), contentColor = Color.White),
             ) { Text("NEUTRAL", style = MaterialTheme.typography.titleMedium) }
             Text(
-                "Each touch axis springs back independently. Release both axes to send neutral. + steering is right; estimated angle + is left (REP-103).",
-                style = MaterialTheme.typography.bodySmall, color = AudiMuted,
+                "Each axis springs back independently. + steering is right; estimated road-wheel angle + is left (REP-103).",
+                style = MaterialTheme.typography.bodySmall,
+                color = AudiMuted,
+                maxLines = 1,
             )
         }
     }
@@ -88,104 +167,260 @@ private fun RcSummaryCard(title: String, value: String, detail: String, modifier
     modifier = modifier,
     colors = CardDefaults.cardColors(containerColor = AudiPanelRaised),
 ) {
-    Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = AudiMuted)
-        Text(value, style = MaterialTheme.typography.titleLarge, color = when (healthy) { true -> AudiGreen; false -> AudiAmber; null -> Color.White })
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = AudiMuted, maxLines = 2)
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = AudiMuted, maxLines = 1)
+        Text(
+            value,
+            style = MaterialTheme.typography.titleLarge,
+            color = when (healthy) { true -> AudiGreen; false -> AudiAmber; null -> Color.White },
+            maxLines = 1,
+        )
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = AudiMuted, maxLines = 1)
     }
 }
 
 @Composable
-private fun RcThrottlePanel(value: Float, limit: Float, enabled: Boolean, modifier: Modifier, onChange: (Float) -> Unit) = Card(
-    modifier = modifier,
-    colors = CardDefaults.cardColors(containerColor = AudiPanelRaised),
+private fun EmergencyRecoveryCard(status: String, backendReportsReady: Boolean, onAcknowledgeRecovery: () -> Unit) = Card(
+    colors = CardDefaults.cardColors(containerColor = Color(0xff4A2025)),
 ) {
-    Column(Modifier.fillMaxSize().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("THROTTLE", style = MaterialTheme.typography.titleLarge)
-        Text("${"%.1f".format(value)}%", style = MaterialTheme.typography.displayMedium)
-        Text(if (enabled) "FORWARD" else if (limit <= 0f) "WAITING FOR LIMIT" else "LOCKED / DISABLED", color = if (enabled) AudiMuted else AudiAmber)
+    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text("E-STOP RECOVERY REQUIRED", style = MaterialTheme.typography.titleSmall, color = Color.White)
+        Text(
+            "1. Switch physical propulsion OFF.  2. Confirm the vehicle is stationary.  3. Close driving programs.  4. On Jetson run: audi-controller-stop, then audi-controller.  5. Wait for controller-ready status.  6. Reconnect and complete neutral.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xffF1D7D8),
+        )
+        Text(status, style = MaterialTheme.typography.bodySmall, color = Color(0xffF1D7D8), maxLines = 2)
+        Button(
+            onClick = onAcknowledgeRecovery,
+            enabled = backendReportsReady,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xff7A3A40), contentColor = Color.White),
+        ) { Text("I COMPLETED PHYSICAL RECOVERY") }
+    }
+}
+
+@Composable
+private fun RcThrottlePanel(
+    value: Float,
+    limit: Float,
+    enabled: Boolean,
+    modifier: Modifier,
+    onChange: (Float) -> Unit,
+) = Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = AudiPanelRaised)) {
+    val density = LocalDensity.current
+    val handleWidth = with(density) { 56.dp.toPx() }
+    val handleHeight = with(density) { 44.dp.toPx() }
+    val handleRadius = with(density) { 12.dp.toPx() }
+    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("THROTTLE", style = MaterialTheme.typography.titleMedium)
+        Text("${"%.1f".format(value)}%", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            if (enabled) "SPRING-CENTRED • BACKEND LIMIT ACTIVE" else if (limit <= 0f) "WAITING FOR DYNAMIC LIMIT" else "LOCKED / DISABLED",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) AudiMuted else AudiAmber,
+            maxLines = 1,
+        )
+        Text("FORWARD", style = MaterialTheme.typography.labelMedium, color = AudiGreen)
         Canvas(
-            Modifier.fillMaxWidth().weight(1f).heightIn(min = 190.dp).pointerInput(enabled, limit) {
-                if (enabled && limit > 0f) detectDragGestures(
-                    onDragStart = { point -> onChange(throttleFromPoint(point.y, size.height.toFloat(), limit)) },
-                    onDragEnd = { onChange(0f) }, onDragCancel = { onChange(0f) },
-                ) { pointer, _ -> onChange(throttleFromPoint(pointer.position.y, size.height.toFloat(), limit)) }
-            },
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = true)
+                .clipToBounds()
+                .axisPointerInput(enabled, limit, onChange) { point, canvasSize ->
+                    throttleFromPoint(point.y, canvasSize.height.toFloat(), limit, handleHeight)
+                },
         ) {
-            val centerY = size.height / 2f
-            val trackWidth = min(size.width * .30f, 96f)
-            val trackLeft = size.width / 2f - trackWidth / 2f
-            val trackTop = size.height * .08f
-            val trackHeight = size.height * .84f
-            val knobY = centerY - if (limit > 0f) value / limit * trackHeight * .42f else 0f
-            drawRoundRect(Color(0xff090D13), Offset(trackLeft, trackTop), Size(trackWidth, trackHeight), cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackWidth / 2f, trackWidth / 2f))
+            val geometry = throttleGeometry(size.width, size.height, handleWidth, handleHeight)
+            val trackWidth = geometry.trackRight - geometry.trackLeft
+            val normalized = if (limit > 0f) (value / limit).coerceIn(-1f, 1f) else 0f
+            val knobCenterY = geometry.centerY - normalized * geometry.halfTravel
+            drawRoundRect(
+                color = Color(0xff0D1219),
+                topLeft = Offset(geometry.trackLeft, geometry.trackTop),
+                size = Size(trackWidth, geometry.trackBottom - geometry.trackTop),
+                cornerRadius = CornerRadius(trackWidth / 2f, trackWidth / 2f),
+            )
+            drawRoundRect(
+                color = Color(0xff516177),
+                topLeft = Offset(geometry.trackLeft, geometry.trackTop),
+                size = Size(trackWidth, geometry.trackBottom - geometry.trackTop),
+                cornerRadius = CornerRadius(trackWidth / 2f, trackWidth / 2f),
+                style = Stroke(2f),
+            )
             repeat(5) { index ->
-                val y = trackTop + trackHeight * (.10f + index * .20f)
-                drawLine(AudiMuted.copy(alpha = .65f), Offset(trackLeft - 32f, y), Offset(trackLeft - 12f, y), 4f)
-                drawLine(AudiMuted.copy(alpha = .65f), Offset(trackLeft + trackWidth + 12f, y), Offset(trackLeft + trackWidth + 32f, y), 4f)
+                val y = geometry.trackTop + (geometry.trackBottom - geometry.trackTop) * index / 4f
+                val tickColor = if (index == 2) Color(0xffD4E1F8) else AudiMuted.copy(alpha = .65f)
+                drawLine(tickColor, Offset(geometry.trackLeft - handleWidth * .36f, y), Offset(geometry.trackLeft - 8f, y), if (index == 2) 3.5f else 2f)
+                drawLine(tickColor, Offset(geometry.trackRight + 8f, y), Offset(geometry.trackRight + handleWidth * .36f, y), if (index == 2) 3.5f else 2f)
             }
-            drawLine(AudiMuted.copy(alpha = .8f), Offset(trackLeft - 42f, centerY), Offset(trackLeft + trackWidth + 42f, centerY), 3f)
-            val knobHeight = min(trackHeight * .26f, 74f)
-            drawRoundRect(if (enabled) Color(0xff9BA9BF) else Color(0xff626A77), Offset(trackLeft - trackWidth * .36f, knobY - knobHeight / 2f), Size(trackWidth * 1.72f, knobHeight), cornerRadius = androidx.compose.ui.geometry.CornerRadius(22f, 22f))
-            drawRoundRect(Color(0xffCBD7EB), Offset(trackLeft - trackWidth * .36f, knobY - knobHeight / 2f), Size(trackWidth * 1.72f, knobHeight), cornerRadius = androidx.compose.ui.geometry.CornerRadius(22f, 22f), style = Stroke(3f))
-            repeat(3) { line -> drawLine(Color(0xff425068), Offset(trackLeft - trackWidth * .08f, knobY - 12f + line.toFloat() * 12f), Offset(trackLeft + trackWidth * 1.08f, knobY - 12f + line.toFloat() * 12f), 4f) }
+            drawLine(Color(0xffD4E1F8), Offset(geometry.trackLeft - handleWidth * .46f, geometry.centerY), Offset(geometry.trackRight + handleWidth * .46f, geometry.centerY), 3f)
+            val handleColor = when {
+                !enabled -> Color(0xff606A78)
+                value < 0f -> Color(0xffC58A4F)
+                else -> Color(0xff85AAF1)
+            }
+            drawRoundRect(
+                color = handleColor,
+                topLeft = Offset(size.width / 2f - handleWidth / 2f, knobCenterY - handleHeight / 2f),
+                size = Size(handleWidth, handleHeight),
+                cornerRadius = CornerRadius(handleRadius, handleRadius),
+            )
+            drawRoundRect(
+                color = Color(0xffDDE8FF),
+                topLeft = Offset(size.width / 2f - handleWidth / 2f, knobCenterY - handleHeight / 2f),
+                size = Size(handleWidth, handleHeight),
+                cornerRadius = CornerRadius(handleRadius, handleRadius),
+                style = Stroke(2f),
+            )
+            repeat(3) { line ->
+                val y = knobCenterY + (line - 1) * handleHeight * .19f
+                drawLine(Color(0xff334663), Offset(size.width / 2f - handleWidth * .24f, y), Offset(size.width / 2f + handleWidth * .24f, y), 2.5f)
+            }
         }
-        Text("REVERSE", color = AudiMuted)
-        Text(if (enabled) "Requested ${"%.1f".format(value)}% / limit ±${"%.1f".format(limit)}%" else "Throttle remains backend-controlled", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
+        Text("REVERSE", style = MaterialTheme.typography.labelMedium, color = Color(0xffEAB56B))
+        Text(
+            if (enabled) "±${"%.1f".format(limit)}% • releases to neutral" else "Throttle remains backend-controlled",
+            style = MaterialTheme.typography.bodySmall,
+            color = AudiMuted,
+            maxLines = 1,
+        )
     }
 }
 
 @Composable
-private fun RcSteeringPanel(value: Float, limit: Float, enabled: Boolean, steering: BackendSteering?, command: BackendCommand, modifier: Modifier, onChange: (Float) -> Unit) = Card(
-    modifier = modifier,
-    colors = CardDefaults.cardColors(containerColor = AudiPanelRaised),
-) {
-    Column(Modifier.fillMaxSize().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("STEERING", style = MaterialTheme.typography.titleLarge)
-        Text("${"%.1f".format(value)}%", style = MaterialTheme.typography.displayMedium)
-        Text(if (enabled) "LEFT  ←   →  RIGHT" else "DISABLED UNTIL CONTROLLER READY", color = if (enabled) AudiMuted else AudiAmber)
+private fun RcSteeringPanel(
+    value: Float,
+    limit: Float,
+    enabled: Boolean,
+    steering: BackendSteering?,
+    command: BackendCommand,
+    modifier: Modifier,
+    onChange: (Float) -> Unit,
+) = Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = AudiPanelRaised)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("STEERING", style = MaterialTheme.typography.titleMedium)
+        Text("${"%.1f".format(value)}%", style = MaterialTheme.typography.headlineMedium)
+        Text(if (enabled) "LEFT   ←     →   RIGHT" else "DISABLED UNTIL CONTROLLER READY", style = MaterialTheme.typography.labelSmall, color = if (enabled) AudiMuted else AudiAmber)
         Canvas(
-            Modifier.fillMaxWidth().weight(1f).heightIn(min = 190.dp).pointerInput(enabled, limit) {
-                if (enabled && limit > 0f) detectDragGestures(
-                    onDragStart = { point -> onChange(steeringFromPoint(point.x, size.width.toFloat(), limit)) },
-                    onDragEnd = { onChange(0f) }, onDragCancel = { onChange(0f) },
-                ) { pointer, _ -> onChange(steeringFromPoint(pointer.position.x, size.width.toFloat(), limit)) }
-            },
+            Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = true)
+                .clipToBounds()
+                .axisPointerInput(enabled, limit, onChange) { point, canvasSize ->
+                    steeringFromPoint(point.x, canvasSize.width.toFloat(), limit)
+                },
         ) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val radius = min(size.width, size.height) * .38f
-            val wheelColor = if (enabled) Color(0xff8996AA) else Color(0xff606A78)
-            drawCircle(Color(0xff111720), radius, center)
-            drawCircle(wheelColor, radius, center, style = Stroke(radius * .18f))
-            val turn = if (limit > 0f) value / limit * .62f else 0f
-            val spokeLength = radius * .72f
-            val spokeEnd = listOf(-1.57f + turn, .52f + turn, 2.62f + turn).map { angle ->
-                Offset(center.x + kotlin.math.cos(angle) * spokeLength, center.y + kotlin.math.sin(angle) * spokeLength)
+            val radius = (min(size.width, size.height) * .42f).coerceAtLeast(1f)
+            val rimWidth = radius * .16f
+            val hubRadius = radius * .30f
+            val rotation = if (limit > 0f) (value / limit).coerceIn(-1f, 1f) * 120f else 0f
+            drawCircle(Color(0xff10161F), radius + rimWidth * .55f, center)
+            rotate(rotation, center) {
+                drawCircle(if (enabled) Color(0xff768398) else Color(0xff596474), radius, center, style = Stroke(rimWidth))
+                val spokeLength = radius * .75f
+                listOf(-90f, 30f, 150f).forEach { degrees ->
+                    val radians = Math.toRadians(degrees.toDouble())
+                    val end = Offset(center.x + cos(radians).toFloat() * spokeLength, center.y + sin(radians).toFloat() * spokeLength)
+                    drawLine(if (enabled) Color(0xff8493A9) else Color(0xff606A78), center, end, rimWidth * .60f)
+                }
+                drawRoundRect(AudiBlue, Offset(center.x - rimWidth * .38f, center.y - radius - rimWidth * .48f), Size(rimWidth * .76f, rimWidth * .36f), CornerRadius(rimWidth * .18f, rimWidth * .18f))
             }
-            spokeEnd.forEach { end -> drawLine(wheelColor, center, end, radius * .13f) }
-            drawCircle(Color(0xff354154), radius * .25f, center)
-            drawCircle(Color(0xffB8C6DD), radius * .25f, center, style = Stroke(3f))
-            val markerX = center.x + turn / .62f * radius * .72f
-            drawRoundRect(AudiBlue, Offset(markerX - 24f, center.y - radius - 6f), Size(48f, 13f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f, 7f))
+            drawCircle(Color(0xff344156), hubRadius, center)
+            drawCircle(Color(0xffB3C4DE), hubRadius, center, style = Stroke(3f))
+            drawCircle(if (enabled) AudiBlue else AudiMuted, hubRadius * .23f, center)
         }
         val angle = steering?.takeIf { it.angleEstimateDeg != null && it.angleEstimateRad != null }
         Text(
             angle?.let { "Estimated ${"%.1f".format(it.angleEstimateDeg)}° / ${"%.3f".format(it.angleEstimateRad)} rad" }
                 ?: "Estimated angle unavailable outside preliminary range",
-            style = MaterialTheme.typography.bodySmall, color = AudiMuted,
+            style = MaterialTheme.typography.bodySmall,
+            color = AudiMuted,
+            maxLines = 1,
         )
-        Text("Requested ${"%.1f".format(value)}% • backend ${command.steeringPercent?.let { "%.1f%%".format(it) } ?: "—"}", style = MaterialTheme.typography.bodySmall, color = AudiMuted)
+        Text(
+            "Requested ${"%.1f".format(value)}% • backend ${command.steeringPercent?.let { "%.1f%%".format(it) } ?: "—"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = AudiMuted,
+            maxLines = 1,
+        )
     }
 }
 
-private fun throttleFromPoint(y: Float, height: Float, limit: Float): Float =
-    ((height / 2f - y) / max(height / 2f, 1f) * limit).coerceIn(-limit, limit)
-private fun steeringFromPoint(x: Float, width: Float, limit: Float): Float =
-    ((x - width / 2f) / max(width / 2f, 1f) * limit).coerceIn(-limit, limit)
+/**
+ * Each Canvas owns exactly one pointer ID. A second finger landing on the other Canvas therefore
+ * cannot replace this axis, and releasing either pointer neutralizes only its own axis.
+ */
+private fun Modifier.axisPointerInput(
+    enabled: Boolean,
+    limit: Float,
+    onChange: (Float) -> Unit,
+    mapPoint: (Offset, IntSize) -> Float,
+): Modifier = pointerInput(enabled, limit) {
+    if (!enabled || limit <= 0f) return@pointerInput
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val activePointerId = down.id
+        try {
+            onChange(mapPoint(down.position, size))
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == activePointerId } ?: continue
+                if (change.changedToUpIgnoreConsumed()) break
+                onChange(mapPoint(change.position, size))
+            }
+        } finally {
+            onChange(0f)
+        }
+    }
+}
+
+private data class ThrottleGeometry(
+    val trackLeft: Float,
+    val trackRight: Float,
+    val trackTop: Float,
+    val trackBottom: Float,
+    val centerY: Float,
+    val halfTravel: Float,
+)
+
+private fun throttleGeometry(width: Float, height: Float, handleWidth: Float, handleHeight: Float): ThrottleGeometry {
+    val safeHeight = max(height, 1f)
+    val trackWidth = min(width * .36f, handleWidth * .56f).coerceAtLeast(1f)
+    val top = safeHeight * .08f
+    val bottom = (safeHeight * .92f).coerceAtLeast(top + 1f)
+    val left = width / 2f - trackWidth / 2f
+    return ThrottleGeometry(left, left + trackWidth, top, bottom, (top + bottom) / 2f, max((bottom - top - handleHeight) / 2f, 1f))
+}
+
+/** Same signed mapping used for pointer input and rendering; a 3% centre dead zone is rescaled. */
+internal fun throttleFromPoint(y: Float, height: Float, limit: Float, handleHeight: Float = 0f): Float {
+    if (height <= 1f || limit <= 0f) return 0f
+    val trackTop = height * .08f
+    val trackBottom = height * .92f
+    val centerY = (trackTop + trackBottom) / 2f
+    val halfTravel = max((trackBottom - trackTop - handleHeight) / 2f, 1f)
+    val raw = ((centerY - y) / halfTravel).coerceIn(-1f, 1f)
+    return rescaleDeadZone(raw, THROTTLE_DEAD_ZONE) * limit
+}
+
+internal fun steeringFromPoint(x: Float, width: Float, limit: Float): Float {
+    if (width <= 1f || limit <= 0f) return 0f
+    val raw = ((x - width / 2f) / max(width / 2f, 1f)).coerceIn(-1f, 1f)
+    return rescaleDeadZone(raw, STEERING_DEAD_ZONE) * limit
+}
+
+private fun rescaleDeadZone(raw: Float, deadZone: Float): Float {
+    val magnitude = abs(raw)
+    if (magnitude <= deadZone) return 0f
+    return raw.sign * ((magnitude - deadZone) / (1f - deadZone)).coerceIn(0f, 1f)
+}
+
+private fun commandValue(value: Double?): String = value?.let { "%.1f%%".format(it) } ?: "—"
 
 private fun measuredSpeedText(value: Double?, ageS: Double?): String = when {
     value == null || !value.isFinite() || ageS == null || ageS > .5 -> "—"
-    else -> "%.3f m/s • %.2f km/h".format(value, value * 3.6)
+    else -> "%.2f m/s • %.2f km/h".format(value, value * 3.6)
 }
 private fun measuredSpeedDetail(value: Double?, ageS: Double?): String = when {
     value == null || !value.isFinite() -> "No valid encoder measurement"

@@ -8,6 +8,7 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -66,6 +67,8 @@ class ConnectionProfileStore(context: Context) {
 class SshDashboardClient(private val filesDir: File) {
     private var session: Session? = null
     private var localPort: Int = -1
+    private val motionCallLock = Any()
+    private var activeMotionCall: Call? = null
     private val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
     @Synchronized fun connect(config: ConnectionConfig) {
         disconnect(); require(config.host.isNotBlank()) { "Jetson IP address or hostname is required." }; require(config.user.isNotBlank()) { "SSH username is required." }; require(config.password.isNotEmpty()) { "SSH password is required. This client does not load private-key files." }; require(config.port in 1..65535) { "SSH port must be between 1 and 65535." }
@@ -88,23 +91,33 @@ class SshDashboardClient(private val filesDir: File) {
             } catch (error: Exception) { disconnect(); throw IllegalStateException(connectionError(error, verifiedHostKeyAlgorithms(config)), error) }
         }
     }
-    @Synchronized fun disconnect() { runCatching { session?.disconnect() }; session = null; localPort = -1 }
+    @Synchronized fun disconnect() { cancelMotionRequests(); runCatching { session?.disconnect() }; session = null; localPort = -1 }
     fun connected() = session?.isConnected == true && localPort > 0
     fun getStatus(): JSONObject = request("GET", "/api/status", null)
     fun post(path: String, body: JSONObject = JSONObject()): JSONObject = request("POST", path, body)
     /** Motion requests fail fast rather than accumulating behind a delayed tunnel request. */
-    fun postMotion(path: String, body: JSONObject): JSONObject = request("POST", path, body, 150)
+    fun postMotion(path: String, body: JSONObject): JSONObject = request("POST", path, body, 150, motion = true)
     /** Neutral and E-stop bypass the normal motion queue at the caller. */
-    fun postSafety(path: String): JSONObject = request("POST", path, JSONObject(), 750)
-    private fun request(method: String, path: String, body: JSONObject?, callTimeoutMs: Long? = null): JSONObject {
+    fun postSafety(path: String): JSONObject {
+        cancelMotionRequests()
+        return request("POST", path, JSONObject(), 750)
+    }
+    fun cancelMotionRequests() = synchronized(motionCallLock) {
+        activeMotionCall?.cancel()
+        activeMotionCall = null
+    }
+    private fun request(method: String, path: String, body: JSONObject?, callTimeoutMs: Long? = null, motion: Boolean = false): JSONObject {
         if (!connected()) throw DashboardTransportException(
             "ssh", "SSH session or local port forward is not connected."
         )
         val builder = Request.Builder().url("http://127.0.0.1:$localPort$path")
         if (method == "POST") builder.post((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType()))
+        var motionCall: Call? = null
         try {
             val requestClient = callTimeoutMs?.let { http.newBuilder().callTimeout(it, TimeUnit.MILLISECONDS).build() } ?: http
-            requestClient.newCall(builder.build()).execute().use { response ->
+            val call = requestClient.newCall(builder.build())
+            if (motion) synchronized(motionCallLock) { motionCall = call; activeMotionCall = call }
+            call.execute().use { response ->
                 val content = response.body?.string().orEmpty(); val payload = runCatching { JSONObject(content.ifBlank { "{}" }) }.getOrDefault(JSONObject())
                 if (!response.isSuccessful) throw DashboardApiException(response.code, payload.optString("code").ifBlank { null }, payload.optString("error").ifBlank { "Dashboard HTTP ${response.code}" }, payload)
                 return payload
@@ -117,6 +130,10 @@ class SshDashboardClient(private val filesDir: File) {
                 "Local SSH port-forward/dashboard transport failed: ${error.message ?: error.javaClass.simpleName}",
                 error
             )
+        } finally {
+            if (motion) synchronized(motionCallLock) {
+                if (activeMotionCall === motionCall) activeMotionCall = null
+            }
         }
     }
     private fun connectionError(error: Exception, verifiedAlgorithms: String?): String {

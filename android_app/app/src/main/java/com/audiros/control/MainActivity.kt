@@ -2,6 +2,7 @@ package com.audiros.control
 
 import android.app.Application
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -61,6 +62,10 @@ data class BackendSpeed(
     val vehicleMps: Double? = null,
     val leftMps: Double? = null,
     val rightMps: Double? = null,
+)
+internal data class DriveInput(
+    val throttlePercent: Float = 0f,
+    val steeringPercent: Float = 0f,
 )
 private const val STALE_TELEMETRY_MS = 2_500L
 
@@ -161,11 +166,12 @@ class VehicleModel(application: Application) {
     private var reconnectJob: Job? = null
     private var activeConfig: ConnectionConfig? = null
     private var autoReconnect = false
-    private var desiredThrottle = 0f
-    private var desiredSteering = 0f
+    @Volatile private var driveInput = DriveInput()
     private var rampedThrottle = 0f
     private var throttleRampAtMs = 0L
     private var lastMotionSuccessAtMs = 0L
+    private var reversalNeutralPending = false
+    private var neutralHandshakePending = true
     private var freshTouchRequired = true
 
     var savedProfile by mutableStateOf(profiles.load()); private set
@@ -176,6 +182,8 @@ class VehicleModel(application: Application) {
     var lastTelemetryAtMs by mutableLongStateOf(0L); private set
     var lightRequestState by mutableStateOf(LightRequestState.IDLE); private set
     var eStopStatus by mutableStateOf("No emergency-stop request sent.")
+    var motionStatus by mutableStateOf("No motion request sent.")
+    var emergencyStopActive by mutableStateOf(false); private set
     var motionGeneration by mutableIntStateOf(0); private set
 
     private val throttleLimit: Float
@@ -183,7 +191,9 @@ class VehicleModel(application: Application) {
     private val steeringLimit: Float
         get() = telemetry.limits.steeringPercent?.toFloat()?.coerceIn(0f, 100f) ?: 0f
     val controllerReady: Boolean
-        get() = connectionHealth == ConnectionHealth.LIVE && telemetry.actuationState.equals("ready", ignoreCase = true)
+        get() = connectionHealth == ConnectionHealth.LIVE &&
+            telemetry.actuationState.equals("ready", ignoreCase = true) &&
+            !neutralHandshakePending
 
     fun hostKeyPreview(lines: String) = runCatching {
         parseVerifiedKnownHosts(lines).joinToString("\n") { "${it.hosts}  ${it.algorithm}  ${it.sha256Fingerprint}" }
@@ -201,6 +211,7 @@ class VehicleModel(application: Application) {
                 client.connect(config)
                 profiles.saveVerified(config, rememberPassword); savedProfile = profiles.load()
                 connectionHealth = ConnectionHealth.STALE
+                completeNeutralHandshake("Connection neutral")
                 status = "SSH tunnel established; waiting for dashboard telemetry…"
                 poll()
             }.onFailure { error ->
@@ -257,6 +268,7 @@ class VehicleModel(application: Application) {
                 if (connected.isSuccess) {
                     freshTouchRequired = true; motionGeneration++
                     connectionHealth = ConnectionHealth.STALE
+                    completeNeutralHandshake("Reconnect neutral")
                     status = "SSH tunnel reconnected; waiting for telemetry. Touch a control again before driving."
                     poll(); return@launch
                 }
@@ -270,7 +282,13 @@ class VehicleModel(application: Application) {
         autoReconnect = false; reconnectJob?.cancel()
         clearMotion("Disconnected by operator.")
         scope.launch {
-            if (client.connected()) runCatching { client.postSafety("/api/neutral") }
+            if (client.connected()) {
+                runCatching { client.postSafety("/api/neutral") }
+                    .onSuccess { motionStatus = "Disconnect neutral acknowledged by host. Physical stopping is not confirmed by the API." }
+                    .onFailure { error -> motionStatus = "Disconnect neutral failed: ${error.message}. Physical stopping is unconfirmed; backend watchdog remains active." }
+            } else {
+                motionStatus = "Disconnected before neutral delivery. Physical stopping is unconfirmed; backend watchdog remains active."
+            }
             client.disconnect(); connectionHealth = ConnectionHealth.DISCONNECTED
         }
     }
@@ -285,40 +303,63 @@ class VehicleModel(application: Application) {
         if (left != null && right != null) wheelHistory = append(wheelHistory, SeriesSample(listOf(left, right)))
     }
 
-    fun setDrive(throttle: Float, steering: Float) {
-        desiredThrottle = if (telemetry.throttleLocked) 0f else throttle.coerceIn(-throttleLimit, throttleLimit)
-        desiredSteering = steering.coerceIn(-steeringLimit, steeringLimit)
-        // Releasing throttle is a safety action, not a gradual deceleration request.
-        if (desiredThrottle == 0f) {
-            rampedThrottle = 0f
-            throttleRampAtMs = System.currentTimeMillis()
+    fun setThrottle(throttle: Float) = updateDriveInput(throttle = throttle)
+
+    fun setSteering(steering: Float) = updateDriveInput(steering = steering)
+
+    private fun updateDriveInput(throttle: Float? = null, steering: Float? = null) {
+        val next = mergeDriveInput(
+            current = driveInput,
+            throttle = throttle,
+            steering = steering,
+            throttleLimit = throttleLimit,
+            steeringLimit = steeringLimit,
+            throttleLocked = telemetry.throttleLocked,
+        )
+        driveInput = next
+        if (next.throttlePercent != 0f && rampedThrottle != 0f && kotlin.math.sign(next.throttlePercent) != kotlin.math.sign(rampedThrottle)) {
+            reversalNeutralPending = true
         }
-        if (!controllerReady) return
-        if (desiredThrottle == 0f && desiredSteering == 0f) {
+        // Releasing throttle is a safety action, not a gradual deceleration request.
+        if (next.throttlePercent == 0f) {
+            rampedThrottle = 0f
+            throttleRampAtMs = SystemClock.elapsedRealtime()
+            reversalNeutralPending = false
+        }
+        if (!controllerReady || emergencyStopActive) return
+        if (next.throttlePercent == 0f && next.steeringPercent == 0f) {
             releaseMotion(); return
         }
         // Every nonzero command originated in an active touch gesture. It is never replayed after reconnect.
         freshTouchRequired = false
         if (commandJob?.isActive != true) commandJob = scope.launch(commandDispatcher) {
-            while (isActive && controllerReady && !freshTouchRequired && (desiredThrottle != 0f || desiredSteering != 0f)) {
-                val now = System.currentTimeMillis()
+            while (isActive && controllerReady && !emergencyStopActive && !freshTouchRequired) {
+                val requested = driveInput
+                if (requested.throttlePercent == 0f && requested.steeringPercent == 0f) return@launch
+                val now = SystemClock.elapsedRealtime()
                 if (lastMotionSuccessAtMs != 0L && now - lastMotionSuccessAtMs > 200L) {
                     clearMotion("Command renewal gap exceeded 200 ms. Neutral requested; touch again to resume.")
                     sendPriorityNeutral("Dropout neutral")
                     return@launch
                 }
-                val outputThrottle = nextRampedThrottle()
+                val outputThrottle = nextRampedThrottle(requested.throttlePercent)
                 val sent = runCatching {
                     client.postMotion("/api/command", JSONObject()
                         .put("client", "android")
                         .put("throttle_percent", outputThrottle)
-                        .put("steering_percent", desiredSteering))
+                        .put("steering_percent", requested.steeringPercent))
                 }
                 if (sent.isFailure) {
                     handleCommandFailure(sent.exceptionOrNull() ?: IllegalStateException("Unknown command failure"))
                     return@launch
                 }
-                lastMotionSuccessAtMs = System.currentTimeMillis()
+                // A successful both-axes-zero command is the neutral handshake before an opposite
+                // throttle direction can be ramped. Never jump directly through zero.
+                if (reversalNeutralPending && outputThrottle == 0f) {
+                    reversalNeutralPending = false
+                    throttleRampAtMs = SystemClock.elapsedRealtime()
+                }
+                lastMotionSuccessAtMs = SystemClock.elapsedRealtime()
                 delay(50)
             }
         }
@@ -326,6 +367,7 @@ class VehicleModel(application: Application) {
 
     fun releaseMotion() {
         clearMotion("Neutral requested.")
+        motionStatus = "Neutral requested; awaiting host acknowledgement. Physical stopping is not confirmed by the API."
         sendPriorityNeutral("Neutral")
     }
 
@@ -344,12 +386,41 @@ class VehicleModel(application: Application) {
 
     fun emergencyStop() {
         clearMotion("Emergency-stop requested; controller latch must be verified.")
+        emergencyStopActive = true
+        motionStatus = "Emergency-stop requested; controller latch acknowledgement is pending."
         // This deliberately does not use commandDispatcher: an E-stop must not wait for a slow drive POST.
         scope.launch {
             runCatching { client.postSafety("/api/estop") }.onSuccess { response ->
                 eStopStatus = "Host request acknowledged. Controller latched=${response.optBoolean("controller_latched", false)}. Physical stopping confirmed=${response.optBoolean("physical_stop_confirmed", false)} (host API does not prove physical stop)."
+                motionStatus = "Emergency stop acknowledged by host. Recovery requires a controller restart; physical stopping is not confirmed by the API."
             }.onFailure { error ->
                 eStopStatus = "E-stop request failed: ${error.message}. Use independent physical cutoff."
+                motionStatus = "Emergency-stop request unconfirmed. Use the independent physical cutoff."
+            }
+        }
+    }
+
+    /**
+     * This is only a local acknowledgement after the operator has physically recovered the
+     * controller. It never resets or restarts the Jetson-side latched E-stop.
+     */
+    fun acknowledgeEmergencyRecovery() {
+        val backendReady = connectionHealth == ConnectionHealth.LIVE &&
+            telemetry.actuationState.equals("ready", ignoreCase = true)
+        if (!emergencyStopActive || !backendReady) {
+            motionStatus = "Recovery cannot be acknowledged until fresh backend status reports controller ready."
+            return
+        }
+        clearMotion("Emergency recovery neutral handshake requested.")
+        scope.launch {
+            runCatching { client.postSafety("/api/neutral") }.onSuccess {
+                emergencyStopActive = false
+                neutralHandshakePending = false
+                freshTouchRequired = true
+                motionGeneration++
+                motionStatus = "Recovery neutral acknowledged. Fresh touch is required before driving."
+            }.onFailure { error ->
+                motionStatus = "Recovery neutral failed: ${error.message}. E-stop recovery remains required."
             }
         }
     }
@@ -360,16 +431,46 @@ class VehicleModel(application: Application) {
         sendPriorityNeutral("Background neutral")
     }
 
+    private suspend fun completeNeutralHandshake(name: String) {
+        if (emergencyStopActive) {
+            motionStatus = "Emergency-stop recovery is required before a neutral handshake can enable controls."
+            return
+        }
+        motionStatus = "$name requested; waiting for host acknowledgement."
+        runCatching { client.postSafety("/api/neutral") }.onSuccess {
+            neutralHandshakePending = false
+            motionStatus = "$name acknowledged by host. Fresh touch is required before driving."
+        }.onFailure { error ->
+            neutralHandshakePending = true
+            motionStatus = "$name failed: ${error.message}. Controls remain disabled; physical stopping is unconfirmed."
+        }
+    }
+
     private fun sendPriorityNeutral(name: String) = scope.launch {
-        runCatching { client.postSafety("/api/neutral") }.onSuccess { status = "$name accepted." }
-            .onFailure { error -> status = "$name failed: ${error.message}" }
+        if (!client.connected()) {
+            motionStatus = "$name unavailable: SSH tunnel is disconnected. Backend watchdog protection remains active; physical stopping is unconfirmed."
+            return@launch
+        }
+        runCatching { client.postSafety("/api/neutral") }.onSuccess {
+            status = "$name accepted."
+            if (!emergencyStopActive) neutralHandshakePending = false
+            motionStatus = "$name acknowledged by host. Physical stopping is not confirmed by the API."
+        }.onFailure { error ->
+            status = "$name failed: ${error.message}"
+            motionStatus = "$name failed: ${error.message}. Physical stopping is unconfirmed."
+        }
     }
 
     private fun handleApiFailure(error: Throwable, operation: String) {
         val api = error as? DashboardApiException
         when (api?.statusCode) {
             409 -> clearMotion("$operation busy: ${api.message}. Wait for the active operator, then touch again.")
-            423 -> { desiredThrottle = 0f; status = "$operation locked: ${api.message}" }
+            423 -> {
+                driveInput = driveInput.copy(throttlePercent = 0f)
+                rampedThrottle = 0f
+                status = "$operation locked: ${api.message}"
+                motionStatus = "Throttle locked by backend; steering may remain available."
+            }
             503 -> { clearMotion("$operation unavailable: ${api.message}") }
             else -> status = "$operation failed: ${error.message}"
         }
@@ -387,24 +488,22 @@ class VehicleModel(application: Application) {
         if (api?.statusCode != 409) sendPriorityNeutral("Dropout neutral")
     }
 
-    private fun nextRampedThrottle(): Float {
-        val now = System.currentTimeMillis()
-        if (desiredThrottle == 0f) {
+    private fun nextRampedThrottle(targetThrottle: Float): Float {
+        val now = SystemClock.elapsedRealtime()
+        if (targetThrottle == 0f) {
             rampedThrottle = 0f; throttleRampAtMs = now; return 0f
         }
         if (throttleRampAtMs == 0L) throttleRampAtMs = now
         val step = 10f * ((now - throttleRampAtMs).coerceAtLeast(0L) / 1000f)
         throttleRampAtMs = now
-        rampedThrottle = when {
-            desiredThrottle > rampedThrottle -> minOf(desiredThrottle, rampedThrottle + step)
-            desiredThrottle < rampedThrottle -> maxOf(desiredThrottle, rampedThrottle - step)
-            else -> rampedThrottle
-        }
+        rampedThrottle = throttleRampStep(rampedThrottle, targetThrottle, step, reversalNeutralPending)
         return rampedThrottle
     }
 
     private fun clearMotion(reason: String) {
-        desiredThrottle = 0f; desiredSteering = 0f; rampedThrottle = 0f; throttleRampAtMs = 0L; lastMotionSuccessAtMs = 0L; freshTouchRequired = true
+        driveInput = DriveInput(); rampedThrottle = 0f; throttleRampAtMs = 0L; lastMotionSuccessAtMs = 0L; reversalNeutralPending = false; freshTouchRequired = true
+        neutralHandshakePending = true
+        client.cancelMotionRequests()
         commandJob?.cancel(); motionGeneration++; status = reason
     }
 
@@ -414,11 +513,41 @@ class VehicleModel(application: Application) {
     }
 }
 
+/** Pure signed ramp primitive: a requested direction change can be held at neutral explicitly. */
+internal fun throttleRampStep(current: Float, target: Float, maxStep: Float, forceNeutral: Boolean): Float {
+    val step = maxStep.coerceAtLeast(0f)
+    if (forceNeutral) {
+        val remaining = (kotlin.math.abs(current) - step).coerceAtLeast(0f)
+        return if (remaining == 0f) 0f else kotlin.math.sign(current) * remaining
+    }
+    return when {
+        target > current -> minOf(target, current + step)
+        target < current -> maxOf(target, current - step)
+        else -> current
+    }
+}
+
+/** Atomic two-axis update used by independent pointer callbacks and the single command stream. */
+internal fun mergeDriveInput(
+    current: DriveInput,
+    throttle: Float? = null,
+    steering: Float? = null,
+    throttleLimit: Float,
+    steeringLimit: Float,
+    throttleLocked: Boolean,
+): DriveInput = DriveInput(
+    throttlePercent = if (throttleLocked) 0f else (throttle ?: current.throttlePercent).coerceIn(-throttleLimit, throttleLimit),
+    steeringPercent = (steering ?: current.steeringPercent).coerceIn(-steeringLimit, steeringLimit),
+)
+
 @Composable fun AudiApp(vehicle: VehicleModel) {
     var tab by remember { mutableIntStateOf(0) }
     val items = listOf("Connect" to Icons.Default.Link, "Drive" to Icons.Default.DirectionsCar, "Telemetry" to Icons.Default.Info, "Lights" to Icons.Default.Lightbulb, "System" to Icons.Default.Settings)
     MaterialTheme(colorScheme = darkColorScheme(primary = AudiBlue, secondary = Color(0xff9DE6B7), surface = AudiPanel)) {
-        Scaffold(topBar = { AppHeader(vehicle) }, bottomBar = { NavigationBar(containerColor = AudiPanel) { items.forEachIndexed { index, (label, icon) -> NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Icon(icon, label) }, label = { Text(label) }) } } }) { pad ->
+        Scaffold(topBar = { AppHeader(vehicle) }, bottomBar = { NavigationBar(containerColor = AudiPanel) { items.forEachIndexed { index, (label, icon) -> NavigationBarItem(selected = tab == index, onClick = {
+            if (tab == 1 && index != 1) vehicle.releaseMotion()
+            tab = index
+        }, icon = { Icon(icon, label) }, label = { Text(label) }) } } }) { pad ->
             Box(Modifier.fillMaxSize().padding(pad).background(AudiBackground)) { when (tab) { 0 -> ConnectionScreen(vehicle); 1 -> DriveScreen(vehicle); 2 -> TelemetryScreen(vehicle); 3 -> LightsScreen(vehicle); else -> SystemScreen(vehicle) } }
         }
     }
@@ -447,25 +576,27 @@ private fun connectionLabel(health: ConnectionHealth) = when (health) { Connecti
 @Composable private fun ConnectionHealthCard(vehicle: VehicleModel) { val detail = when (vehicle.connectionHealth) { ConnectionHealth.LIVE -> "Fresh telemetry received."; ConnectionHealth.STALE -> "Tunnel existence is not proof of fresh dashboard telemetry."; ConnectionHealth.CONNECTING -> "Host-key verification and SSH handshake in progress."; ConnectionHealth.DISCONNECTED -> "No tunnel." }; StatusCard("Connection", "${vehicle.status}\n$detail", vehicle.connectionHealth == ConnectionHealth.LIVE) }
 
 @Composable private fun DriveScreen(vehicle: VehicleModel) {
+    DisposableEffect(Unit) {
+        onDispose { vehicle.releaseMotion() }
+    }
     var throttle by remember(vehicle.motionGeneration) { mutableFloatStateOf(0f) }
     var steering by remember(vehicle.motionGeneration) { mutableFloatStateOf(0f) }
     val throttleLimit = vehicle.telemetry.limits.throttlePercent?.toFloat()?.coerceAtLeast(0f) ?: 0f
     val steeringLimit = vehicle.telemetry.limits.steeringPercent?.toFloat()?.coerceIn(0f, 100f) ?: 0f
-    val steeringEnabled = vehicle.controllerReady && steeringLimit > 0f
-    val throttleEnabled = vehicle.controllerReady && !vehicle.telemetry.throttleLocked && throttleLimit > 0f
-    fun update(throttleNext: Float = throttle, steeringNext: Float = steering) {
-        throttle = if (vehicle.telemetry.throttleLocked) 0f else throttleNext.coerceIn(-throttleLimit, throttleLimit)
-        steering = steeringNext.coerceIn(-steeringLimit, steeringLimit)
-        vehicle.setDrive(throttle, steering)
-    }
+    val steeringEnabled = vehicle.controllerReady && !vehicle.emergencyStopActive && steeringLimit > 0f
+    val throttleEnabled = vehicle.controllerReady && !vehicle.emergencyStopActive && !vehicle.telemetry.throttleLocked && throttleLimit > 0f
     RcDriveDashboard(
         throttle = throttle, steering = steering, throttleLimit = throttleLimit, steeringLimit = steeringLimit,
         steeringEnabled = steeringEnabled, throttleEnabled = throttleEnabled,
         state = vehicle.telemetry.actuationState, reason = vehicle.telemetry.actuationReason,
+        drivingReady = vehicle.controllerReady,
+        motionStatus = vehicle.motionStatus, emergencyStopActive = vehicle.emergencyStopActive, eStopStatus = vehicle.eStopStatus,
         throttleLocked = vehicle.telemetry.throttleLocked, command = vehicle.telemetry.command,
         steeringState = vehicle.telemetry.steering, speed = vehicle.telemetry.speed, ages = vehicle.telemetry.telemetryAgeS,
-        onThrottle = { update(throttleNext = it) }, onSteering = { update(steeringNext = it) },
+        onThrottle = { next -> throttle = next.coerceIn(-throttleLimit, throttleLimit); vehicle.setThrottle(throttle) },
+        onSteering = { next -> steering = next.coerceIn(-steeringLimit, steeringLimit); vehicle.setSteering(steering) },
         onNeutral = { throttle = 0f; steering = 0f; vehicle.releaseMotion() },
+        onAcknowledgeRecovery = vehicle::acknowledgeEmergencyRecovery,
     )
 }
 
