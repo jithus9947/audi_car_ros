@@ -164,6 +164,9 @@ class VehicleModel(application: Application) {
     private val profiles = ConnectionProfileStore(application)
     private var commandJob: Job? = null
     private var reconnectJob: Job? = null
+    private var recoveryJob: Job? = null
+    private val recoveryLock = Any()
+    private val recoverySupervisor = application.assets.open("controller_recovery.py").bufferedReader().use { it.readText() }
     private var activeConfig: ConnectionConfig? = null
     private var autoReconnect = false
     @Volatile private var driveInput = DriveInput()
@@ -184,6 +187,8 @@ class VehicleModel(application: Application) {
     var eStopStatus by mutableStateOf("No emergency-stop request sent.")
     var motionStatus by mutableStateOf("No motion request sent.")
     var emergencyStopActive by mutableStateOf(false); private set
+    var recoveryInProgress by mutableStateOf(false); private set
+    var recoveryStatus by mutableStateOf(""); private set
     var motionGeneration by mutableIntStateOf(0); private set
 
     private val throttleLimit: Float
@@ -193,6 +198,7 @@ class VehicleModel(application: Application) {
     val controllerReady: Boolean
         get() = connectionHealth == ConnectionHealth.LIVE &&
             telemetry.actuationState.equals("ready", ignoreCase = true) &&
+            !recoveryInProgress &&
             !neutralHandshakePending
 
     fun hostKeyPreview(lines: String) = runCatching {
@@ -200,6 +206,7 @@ class VehicleModel(application: Application) {
     }.getOrElse { "Host-key entry error: ${it.message}" }
 
     fun connect(config: ConnectionConfig, rememberPassword: Boolean) {
+        cancelControllerRecovery("Connection changed")
         reconnectJob?.cancel(); autoReconnect = true; activeConfig = config
         scope.launch {
             clearMotion("Connecting; a fresh touch is required after telemetry returns.")
@@ -233,6 +240,7 @@ class VehicleModel(application: Application) {
             }.onFailure { error ->
                 when (error) {
                     is DashboardTransportException -> {
+                        cancelControllerRecovery("SSH connection lost")
                         connectionHealth = ConnectionHealth.DISCONNECTED
                         clearMotion("SSH ${error.stage} failure; commands cleared. A fresh touch is required after reconnect.")
                         client.disconnect(); scheduleReconnect(error.stage); return
@@ -279,6 +287,7 @@ class VehicleModel(application: Application) {
     }
 
     fun disconnectManually() {
+        cancelControllerRecovery("Disconnected by operator")
         autoReconnect = false; reconnectJob?.cancel()
         clearMotion("Disconnected by operator.")
         scope.launch {
@@ -366,6 +375,7 @@ class VehicleModel(application: Application) {
     }
 
     fun releaseMotion() {
+        cancelControllerRecovery("Neutral or leaving Drive")
         clearMotion("Neutral requested.")
         motionStatus = "Neutral requested; awaiting host acknowledgement. Physical stopping is not confirmed by the API."
         sendPriorityNeutral("Neutral")
@@ -385,6 +395,7 @@ class VehicleModel(application: Application) {
     }
 
     fun emergencyStop() {
+        cancelControllerRecovery("Emergency stop pressed")
         clearMotion("Emergency-stop requested; controller latch must be verified.")
         emergencyStopActive = true
         motionStatus = "Emergency-stop requested; controller latch acknowledgement is pending."
@@ -400,32 +411,91 @@ class VehicleModel(application: Application) {
         }
     }
 
-    /**
-     * This is only a local acknowledgement after the operator has physically recovered the
-     * controller. It never resets or restarts the Jetson-side latched E-stop.
-     */
-    fun acknowledgeEmergencyRecovery() {
-        val backendReady = connectionHealth == ConnectionHealth.LIVE &&
-            telemetry.actuationState.equals("ready", ignoreCase = true)
-        if (!emergencyStopActive || !backendReady) {
-            motionStatus = "Recovery cannot be acknowledged until fresh backend status reports controller ready."
-            return
-        }
-        clearMotion("Emergency recovery neutral handshake requested.")
-        scope.launch {
-            runCatching { client.postSafety("/api/neutral") }.onSuccess {
-                emergencyStopActive = false
-                neutralHandshakePending = false
-                freshTouchRequired = true
-                motionGeneration++
-                motionStatus = "Recovery neutral acknowledged. Fresh touch is required before driving."
-            }.onFailure { error ->
-                motionStatus = "Recovery neutral failed: ${error.message}. E-stop recovery remains required."
+    /** Called only by the explicit safety-confirmation dialog; never by reconnect/polling. */
+    fun reactivateController() = synchronized(recoveryLock) {
+        if (recoveryInProgress || !client.connected() ||
+            !(emergencyStopActive || telemetry.actuationState.equals("stopped", true))) return@synchronized
+        clearMotion("Operator confirmed propulsion OFF; controller recovery requested.")
+        emergencyStopActive = true
+        recoveryInProgress = true
+        recoveryStatus = "Preparing authenticated SSH controller recovery…"
+        recoveryJob = scope.launch {
+            val ownJob = currentCoroutineContext().job
+            fun progress(text: String) {
+                recoveryStatus = (recoveryStatus + "\n" + text).takeLast(6000)
+            }
+            try {
+                // Clear any retained dashboard input before a fresh controller subscribes.
+                check(client.postSafety("/api/neutral").optBoolean("ok")) { "Initial neutral was not acknowledged." }
+                ensureActive()
+                client.recoverController(recoverySupervisor, ::progress) {
+                    progress("Startup script completed. Waiting for fresh controller-ready telemetry…")
+                    withTimeout(20_000) {
+                        while (true) {
+                            ensureActive()
+                            val snapshot = DashboardTelemetry.from(client.getStatus())
+                            val age = snapshot.steering?.ageS
+                            if (snapshot.actuationState.equals("stopped", true))
+                                error("Controller stopped during recovery: ${snapshot.actuationReason}")
+                            if (snapshot.actuationState.equals("ready", true) &&
+                                snapshot.connection["actuation"] == true && age != null && age in 0.0..0.5) {
+                                check(snapshot.commandSource == "none") {
+                                    "Another command source is active (${snapshot.commandSource}); close it before recovery."
+                                }
+                                break
+                            }
+                            delay(250)
+                        }
+                        progress("Fresh ready state received. Requesting priority neutral handshake…")
+                        check(client.postSafety("/api/neutral").optBoolean("ok")) { "Recovery neutral was not acknowledged." }
+                        ensureActive()
+                        val snapshot = DashboardTelemetry.from(client.getStatus())
+                        check(snapshot.actuationState.equals("ready", true) &&
+                            snapshot.connection["actuation"] == true &&
+                            snapshot.steering?.ageS?.let { it in 0.0..0.5 } == true &&
+                            snapshot.commandSource == "none" &&
+                            snapshot.command.throttlePercent == 0.0 &&
+                            snapshot.command.steeringPercent == 0.0 &&
+                            snapshot.command.deadmanActive == false) {
+                            "Ready/neutral state changed or another source is active; recovery refused."
+                        }
+                        telemetry = snapshot
+                        lastTelemetryAtMs = System.currentTimeMillis()
+                        connectionHealth = ConnectionHealth.LIVE
+                    }
+                }
+                synchronized(recoveryLock) {
+                    // E-stop/background/disconnect may cancel even while a blocking HTTP call returns.
+                    ownJob.ensureActive()
+                    clearMotion("Controller reactivated at neutral.")
+                    emergencyStopActive = false
+                    neutralHandshakePending = false
+                    eStopStatus = "Controller restarted by explicit operator request; neutral acknowledged. Physical stopping is not confirmed by the API."
+                    motionStatus = "Controller ready at neutral. Release all touches, then use a fresh deliberate touch."
+                    progress("Recovery complete. Both axes neutral; fresh touch required. Keep propulsion OFF until separately ready.")
+                }
+            } catch (error: CancellationException) {
+                progress("Recovery cancelled; remote graceful cleanup requested. Keep propulsion OFF; stopping is unconfirmed.")
+                throw error
+            } catch (error: Exception) {
+                progress("Recovery failed: ${error.message}\nControls remain locked. Keep propulsion OFF.")
+                motionStatus = "Controller recovery failed; see recovery details. No automatic retry."
+            } finally {
+                synchronized(recoveryLock) { recoveryInProgress = false }
             }
         }
     }
 
+    private fun cancelControllerRecovery(reason: String) = synchronized(recoveryLock) {
+        if (recoveryInProgress) {
+            recoveryJob?.cancel(CancellationException(reason))
+            emergencyStopActive = true
+            neutralHandshakePending = true
+        }
+    }
+
     fun safeBackgroundStop() {
+        cancelControllerRecovery("App backgrounded")
         autoReconnect = false; reconnectJob?.cancel()
         clearMotion("App backgrounded; motion cleared.")
         sendPriorityNeutral("Background neutral")
@@ -596,7 +666,11 @@ private fun connectionLabel(health: ConnectionHealth) = when (health) { Connecti
         onThrottle = { next -> throttle = next.coerceIn(-throttleLimit, throttleLimit); vehicle.setThrottle(throttle) },
         onSteering = { next -> steering = next.coerceIn(-steeringLimit, steeringLimit); vehicle.setSteering(steering) },
         onNeutral = { throttle = 0f; steering = 0f; vehicle.releaseMotion() },
-        onAcknowledgeRecovery = vehicle::acknowledgeEmergencyRecovery,
+        recoveryInProgress = vehicle.recoveryInProgress,
+        recoveryStatus = vehicle.recoveryStatus,
+        recoveryAvailable = vehicle.connectionHealth == ConnectionHealth.LIVE,
+        onReactivateController = vehicle::reactivateController,
+        onEmergencyStop = vehicle::emergencyStop,
     )
 }
 

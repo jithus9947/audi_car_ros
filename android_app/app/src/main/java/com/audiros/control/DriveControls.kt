@@ -4,8 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -57,12 +59,16 @@ fun RcDriveDashboard(
     onThrottle: (Float) -> Unit,
     onSteering: (Float) -> Unit,
     onNeutral: () -> Unit,
-    onAcknowledgeRecovery: () -> Unit,
+    recoveryInProgress: Boolean,
+    recoveryStatus: String,
+    recoveryAvailable: Boolean,
+    onReactivateController: () -> Unit,
+    onEmergencyStop: () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
         val landscape = maxWidth > maxHeight
         val twoColumn = maxWidth >= 350.dp
-        val reserved = if (landscape) 150.dp else 176.dp
+        val reserved = if (landscape) 158.dp else 184.dp
         val controlHeight = (maxHeight - reserved).coerceAtMost(440.dp)
         val usable = twoColumn && controlHeight >= if (landscape) 190.dp else 280.dp
         val controllerReady = drivingReady
@@ -90,7 +96,7 @@ fun RcDriveDashboard(
             }
             Text(
                 when {
-                    emergencyStopActive -> "Emergency stop active — driving controls are disabled until manual recovery is acknowledged."
+                    emergencyStopActive -> "Emergency stop active — driving controls remain disabled until confirmed controller recovery."
                     !controllerReady -> reason ?: "Controller is not ready or neutral handshake is pending; driving controls are disabled."
                     throttleLocked -> "Steering is available. Backend throttle lock remains active."
                     else -> "Ready for fresh touch input • controller timeout protections active"
@@ -102,7 +108,10 @@ fun RcDriveDashboard(
             Text(motionStatus, style = MaterialTheme.typography.bodySmall, color = if (emergencyStopActive) AudiRed else AudiMuted, maxLines = 2)
 
             if (emergencyStopActive || state.equals("stopped", ignoreCase = true)) {
-                EmergencyRecoveryCard(eStopStatus, state.equals("ready", ignoreCase = true), onAcknowledgeRecovery)
+                EmergencyRecoveryCard(
+                    eStopStatus, recoveryStatus, recoveryInProgress, recoveryAvailable,
+                    onReactivateController, onEmergencyStop,
+                )
             }
 
             if (usable) {
@@ -149,7 +158,7 @@ fun RcDriveDashboard(
 
             Button(
                 onClick = onNeutral,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 50.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xff465A78), contentColor = Color.White),
             ) { Text("NEUTRAL", style = MaterialTheme.typography.titleMedium) }
             Text(
@@ -180,22 +189,84 @@ private fun RcSummaryCard(title: String, value: String, detail: String, modifier
 }
 
 @Composable
-private fun EmergencyRecoveryCard(status: String, backendReportsReady: Boolean, onAcknowledgeRecovery: () -> Unit) = Card(
+private fun EmergencyRecoveryCard(
+    status: String,
+    progress: String,
+    running: Boolean,
+    connected: Boolean,
+    onReactivate: () -> Unit,
+    onEmergencyStop: () -> Unit,
+) {
+    var showConfirmation by remember { mutableStateOf(false) }
+    if (showConfirmation) {
+        var propulsionOff by remember { mutableStateOf(false) }
+        var stationary by remember { mutableStateOf(false) }
+        var areaSafe by remember { mutableStateOf(false) }
+        var otherProgramsClosed by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showConfirmation = false },
+            title = { Text("Reactivate Controller") },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This phone will stop and restart only the actuator controller over authenticated SSH. Keep propulsion OFF throughout recovery.")
+                    listOf(
+                        Triple("Physical propulsion switch is OFF", propulsionOff, { value: Boolean -> propulsionOff = value }),
+                        Triple("Vehicle is stationary", stationary, { value: Boolean -> stationary = value }),
+                        Triple("Area is safe and physical cutoff accessible", areaSafe, { value: Boolean -> areaSafe = value }),
+                        Triple("Other driving programs are closed", otherProgramsClosed, { value: Boolean -> otherProgramsClosed = value }),
+                    ).forEach { (label, checked, change) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked, change, enabled = !running)
+                            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(progress.ifBlank { status }, style = MaterialTheme.typography.bodySmall)
+                    Text("Ready/neutral acknowledgement is not proof of physical stopping. No motion resumes automatically.",
+                        style = MaterialTheme.typography.bodySmall, color = AudiAmber)
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = connected && !running && propulsionOff && stationary && areaSafe && otherProgramsClosed,
+                    onClick = {
+                        onReactivate()
+                        // Any retry requires explicit safety confirmation again.
+                        propulsionOff = false; stationary = false; areaSafe = false; otherProgramsClosed = false
+                    },
+                ) { Text(if (running) "Recovering…" else "Reactivate Controller") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Always outside the scrolling content: the modal cannot hide E-stop.
+                    Button(onClick = onEmergencyStop,
+                        colors = ButtonDefaults.buttonColors(containerColor = AudiRed, contentColor = Color.White)) {
+                        Text("E-STOP")
+                    }
+                    TextButton(onClick = { showConfirmation = false }) { Text("Close") }
+                }
+            },
+        )
+    }
+    Card(
     colors = CardDefaults.cardColors(containerColor = Color(0xff4A2025)),
 ) {
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text("E-STOP RECOVERY REQUIRED", style = MaterialTheme.typography.titleSmall, color = Color.White)
         Text(
-            "1. Switch physical propulsion OFF.  2. Confirm the vehicle is stationary.  3. Close driving programs.  4. On Jetson run: audi-controller-stop, then audi-controller.  5. Wait for controller-ready status.  6. Reconnect and complete neutral.",
+            if (running) progress.lineSequence().lastOrNull().orEmpty()
+            else "Propulsion OFF and vehicle stationary. Confirm safety to restart the controller from this phone.",
             style = MaterialTheme.typography.bodySmall,
             color = Color(0xffF1D7D8),
         )
-        Text(status, style = MaterialTheme.typography.bodySmall, color = Color(0xffF1D7D8), maxLines = 2)
         Button(
-            onClick = onAcknowledgeRecovery,
-            enabled = backendReportsReady,
+            onClick = { showConfirmation = true },
+            enabled = connected || running || progress.isNotBlank(),
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xff7A3A40), contentColor = Color.White),
-        ) { Text("CONFIRM CONTROLLER REACTIVATED") }
+        ) { Text(if (running) "View recovery progress" else "Reactivate Controller") }
+        if (!connected) Text("Reconnect SSH to enable recovery.", style = MaterialTheme.typography.bodySmall)
+    }
     }
 }
 

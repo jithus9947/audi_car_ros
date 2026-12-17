@@ -5,6 +5,7 @@ import android.util.Base64
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
 import okhttp3.MediaType.Companion.toMediaType
@@ -17,6 +18,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
 
 data class ConnectionConfig(val host: String, val port: Int, val user: String, val password: String, val knownHostLines: String)
 data class VerifiedHostKey(val hosts: String, val algorithm: String, val sha256Fingerprint: String)
@@ -93,6 +95,84 @@ class SshDashboardClient(private val filesDir: File) {
     }
     @Synchronized fun disconnect() { cancelMotionRequests(); runCatching { session?.disconnect() }; session = null; localPort = -1 }
     fun connected() = session?.isConnected == true && localPort > 0
+    /**
+     * Reuses the authenticated session; no new credentials, API, or permissive host checking.
+     * The remote supervisor rolls back via controller-stop on heartbeat loss before commit.
+     */
+    suspend fun recoverController(
+        supervisor: String,
+        onProgress: (String) -> Unit,
+        verifyReadyAndNeutral: suspend () -> Unit,
+    ) = coroutineScope {
+        val ssh = session ?: error("SSH is disconnected; connect before recovery.")
+        check(ssh.isConnected) { "SSH session is not connected." }
+        val channel = ssh.openChannel("exec") as ChannelExec
+        // Only a packaged script is encoded; never interpolate credentials or user shell input.
+        val encoded = Base64.encodeToString(supervisor.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        channel.setCommand("python3 -u -c \"import base64; exec(base64.b64decode('$encoded'))\" 2>&1")
+        channel.setPty(false)
+        val input = channel.inputStream
+        val output = channel.outputStream
+        val writeLock = Any()
+        fun message(value: String) = synchronized(writeLock) {
+            output.write("$value\n".toByteArray(Charsets.US_ASCII))
+            output.flush()
+        }
+        var heartbeat: Job? = null
+        val tail = StringBuilder()
+        try {
+            ensureActive()
+            channel.connect(8_000)
+            ensureActive()
+            heartbeat = launch(Dispatchers.IO) {
+                while (isActive) {
+                    try {
+                        message("PING")
+                    } catch (_: IOException) {
+                        // Let the reader report the remote exit code and diagnostic output.
+                        return@launch
+                    }
+                    delay(500)
+                }
+            }
+            var readySeen = false
+            val line = StringBuilder()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(180)
+            while (true) {
+                ensureActive()
+                check(ssh.isConnected) { "SSH disconnected during recovery; keep propulsion OFF." }
+                check(System.nanoTime() < deadline) { "Recovery deadline expired; keep propulsion OFF." }
+                while (input.available() > 0) {
+                    val char = input.read().toChar()
+                    if (char == '\n') {
+                        val text = line.toString().trim(); line.setLength(0)
+                        if (text.isNotEmpty()) {
+                            tail.appendLine(text)
+                            if (tail.length > 6000) tail.delete(0, tail.length - 6000)
+                            if (text == "ANDROID_RECOVERY_READY_FOR_NEUTRAL") {
+                                check(!readySeen) { "Unexpected duplicate recovery handshake." }
+                                readySeen = true
+                                verifyReadyAndNeutral()
+                                ensureActive()
+                                heartbeat?.cancelAndJoin()
+                                message("COMMIT")
+                            } else onProgress(text)
+                        }
+                    } else if (line.length < 2000) line.append(char)
+                }
+                if (channel.isClosed && input.available() == 0) break
+                delay(50)
+            }
+            check(channel.exitStatus == 0 && readySeen) {
+                "SSH recovery exited ${channel.exitStatus}:\n$tail"
+            }
+        } finally {
+            heartbeat?.cancel()
+            // EOF before COMMIT triggers remote graceful cleanup, even if the app disappears.
+            runCatching { output.close() }
+            channel.disconnect()
+        }
+    }
     fun getStatus(): JSONObject = request("GET", "/api/status", null)
     fun post(path: String, body: JSONObject = JSONObject()): JSONObject = request("POST", path, body)
     /** Motion requests fail fast rather than accumulating behind a delayed tunnel request. */
