@@ -3,7 +3,7 @@
 #   identify  request-only Arduino identification -> ../jetson_hardware.env, ../sensors_jetson.yaml
 #   start     sensors + dashboard (127.0.0.1:8088) in the background; never starts actuation
 #   status    nodes, controller state, serial ownership
-#   controller       start the role-4 controller (DISARMED) so it outlives this SSH session
+#   controller       start the actuator node; ready by itself, outlives this SSH session
 #   controller-stop  stop only the controller (neutral on shutdown); sensors/dashboard stay up
 #   restart-monitoring  restart sensors + dashboard without touching the controller
 #   stop      e-stop + graceful stop of teleop, controller, sensors and dashboard
@@ -30,6 +30,11 @@ alive() {
   [[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -q "$pat"
 }
 our_nodes() { ros2 node list 2>/dev/null | grep -E '^/(vehicle_actuation|teleop_node|ultrasonic_node|ego_motion_node|battery_node|arduino_identification)$' || true; }
+
+# Package actuation.yaml with this vehicle's role-4 port (Foxy: YAML beats launch arguments).
+write_actuation_config() {
+  sed -e "s|^\(    serial_port:\) \".*\"|\1 \"$1\"|" "$ROOT/src/audi_car_ros/config/actuation.yaml" >"$ACT_YAML"
+}
 
 identify() {
   [[ -z "$(our_nodes)" ]] || die "stop vehicle nodes first (found: $(our_nodes | tr '\n' ' '))"
@@ -81,11 +86,7 @@ for node, port in (('ultrasonic_node', p5), ('ego_motion_node', p6), ('battery_n
         text = text.replace(block.group(0), new)
 open(dst, 'w').write('# Jetson hardware paths; generated from sensors.yaml by jetson_vehicle.sh identify\n' + text)
 PY
-  # Foxy: node-specific YAML keys beat launch arguments, so the Jetson actuation config
-  # must itself select the serial role-4 board (laptop actuation.yaml stays mock-default).
-  sed -e 's|^\(    hardware:\) mock |\1 serial|' \
-      -e "s|^\(    serial_port:\) \".*\"|\1 \"${port_for[4]}\"|" \
-      "$ROOT/src/audi_car_ros/config/actuation.yaml" >"$ACT_YAML"
+  write_actuation_config "${port_for[4]}"
   printf 'AUDI_CAR_ACTUATION_CONFIG=%q\n' "$ACT_YAML" >>"$HW_ENV"
   printf 'Wrote %s, %s and %s\n' "$HW_ENV" "$SENSORS_YAML" "$ACT_YAML"
 }

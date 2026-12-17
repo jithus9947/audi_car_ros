@@ -38,6 +38,9 @@ if [[ "${AUDI_CAR_ROS_NETWORK:-0}" != 1 ]]; then
     export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
   fi
 fi
+# Synchronous publishing (Jazzy default) can block about 0.33 s whenever another ROS program joins or
+# leaves; that exceeds the 250 ms command timeout. Measured 2026-12-17: 0.34 s -> 0.05 s worst gap.
+export RMW_FASTRTPS_PUBLICATION_MODE="${RMW_FASTRTPS_PUBLICATION_MODE:-ASYNCHRONOUS}"
 printf 'audi_car_ros environment ready: ROS=%s workspace=%s\n' "${ROS_DISTRO:-unknown}" "$AUDIO_CAR_ROS_WORKSPACE"
 unset _audi_car_ros_setup_dir _audi_car_ros_had_nounset _audi_car_ros_distro _d
 unset -f _audi_car_ros_fail

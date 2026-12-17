@@ -4,7 +4,6 @@ import math
 import time
 
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
-from geometry_msgs.msg import Vector3
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32, Int32, Int8, UInt32
 
@@ -23,8 +22,8 @@ class EgoMotionNode(SensorNodeBase):
         self.declare_parameter('encoder_filter_enabled', True)
         self.declare_parameter('encoder_filter_constant', 0.3)
         self.declare_parameter('encoder_stale_timeout_s', 0.5)
-        # Roll-out 2026-12-16: pushing the car forward reports direction 1 on both wheels.
-        self.declare_parameter('forward_direction_value', 1)
+        # Two-way push test 2026-12-17: steered wheels leading reports direction 0 on both wheels.
+        self.declare_parameter('forward_direction_value', 0)
         self.declare_parameter('speed_window_s', 0.25)
         self._circumference = float(self.get_parameter('wheel_circumference_m').value)
         self._counts_per_rev = int(self.get_parameter('tach_counts_per_revolution').value)

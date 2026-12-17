@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-command keyboard driving: reuse a healthy role-4 controller or start one,
-# then run teleop in THIS terminal. Limits stay at the verified ±20%.
+# then run teleop in THIS terminal. The actuator node enforces limits and the throttle lock.
 # AUDI_CAR_CONTROLLER_ONLY=1: controller without teleop, tied to this terminal;
 # with AUDI_CAR_CONTROLLER_DETACH=1 it keeps running until audi-controller-stop / audi-stop.
 set -euo pipefail
@@ -9,21 +9,6 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # Per-host identified ports (Jetson) live outside the synced workspace.
 HW_ENV="$ROOT/../jetson_hardware.env"
 [[ -f "$HW_ENV" ]] && source "$HW_ENV"
-if [[ "${AUDI_CAR_STEERING_ENDPOINT_CAL:-0}" == 1 ]]; then
-  [[ "${AUDI_CAR_CONTROLLER_DETACH:-0}" != 1 ]] \
-    || { printf 'The supervised endpoint test must stay tied to its terminal; refusing to detach.\n' >&2; exit 1; }
-  # Supervised steering endpoint test: same config, raw range opened to +/-100 (normalized ==
-  # raw); the controller then accepts only manual_percent with zero throttle.
-  base="${AUDI_CAR_ACTUATION_CONFIG:?endpoint test needs the identified Jetson actuation config}"
-  AUDI_CAR_ACTUATION_CONFIG="${base%.yaml}_endpoint.yaml"
-  sed -e 's/^    steering_raw_left: .*/    steering_raw_left: -100.0/' \
-      -e 's/^    steering_raw_right: .*/    steering_raw_right: 100.0/' \
-      -e 's/^    steering_endpoint_calibration: .*/    steering_endpoint_calibration: true/' \
-      "$base" >"$AUDI_CAR_ACTUATION_CONFIG"
-  [[ "$(grep -c -E '^    steering_raw_(left|right): -?100.0$|^    steering_endpoint_calibration: true$' "$AUDI_CAR_ACTUATION_CONFIG")" == 3 ]] \
-    || { printf 'Could not generate the endpoint-test config from %s.\n' "$base" >&2; exit 1; }
-  printf 'STEERING ENDPOINT TEST controller: raw range +/-100 opened; steering helper only, throttle rejected.\n'
-fi
 SERIAL_PORT="${AUDI_CAR_ROLE4_PORT:-/dev/serial/by-path/pci-0000:00:14.0-usb-0:5.3.3:1.0}"
 # Keyboard authority (%) and ramps (%/s). Above the physically verified 20% requires
 # AUDI_CAR_ALLOW_UNVERIFIED_LIMITS=1 AND raising the controller limits in its config.
@@ -104,8 +89,8 @@ controller_state() {
 }
 
 if [[ "$(node_count /teleop_node)" != "0" ]]; then
-  printf 'A teleop_node is already running (stale keyboard session).\n'
-  confirm 'Stop it? This sends an emergency stop to the controller.' || exit 1
+  printf 'A teleop_node is already running (another keyboard session).\n'
+  confirm 'Stop it?' || exit 1
   pkill -INT -f 'lib/audi_car_ros/teleop_node' || true
   pkill -INT -f 'ros2 run audi_car_ros teleop_node' || true
   for _ in {1..20}; do
@@ -126,18 +111,13 @@ if (( controller_count > 1 )); then
 fi
 
 if (( controller_count == 1 )); then
-  hardware="$(ros2 param get /vehicle_actuation hardware 2>/dev/null | sed 's/^String value is: //')"
   port="$(ros2 param get /vehicle_actuation serial_port 2>/dev/null | sed 's/^String value is: //')"
   state="$(controller_state)"
   problem=""
-  if [[ "$hardware" != "serial" || "$port" != "$SERIAL_PORT" ]]; then
+  if [[ "$port" != "$SERIAL_PORT" ]]; then
     problem="not configured for the verified role-4 serial path"
-  elif [[ "${AUDI_CAR_STEERING_ENDPOINT_CAL:-0}" == 1 ]]; then
-    problem="not the endpoint-calibration controller (needs a fresh start in that mode)"
-  elif [[ "$(ros2 param get /vehicle_actuation steering_endpoint_calibration 2>/dev/null)" == *True* ]]; then
-    problem="the supervised steering ENDPOINT-CALIBRATION controller (raw range opened)"
-  elif [[ "$state" == "FAULT" || -z "$state" ]]; then
-    problem="faulted or unavailable (state: ${state:-none})"
+  elif [[ "$state" == stopped || -z "$state" ]]; then
+    problem="stopped (emergency stop or link failure) or not answering (state: ${state:-none})"
   elif ! ros2 topic info /vehicle_actuation/teleop_command_percent 2>/dev/null \
       | grep -Eq '^Subscription count: [1-9][0-9]*$'; then
     problem="an outdated build without the keyboard command topic"
@@ -170,7 +150,7 @@ if (( controller_count == 0 )); then
     "$CONTROLLER_LOG"
   # AUDI_CAR_ACTUATION_CONFIG (Jetson): config with hardware/port set, see jetson_vehicle.sh.
   run_detached ros2 launch audi_car_ros actuation.launch.py ${AUDI_CAR_ACTUATION_CONFIG:+config:="$AUDI_CAR_ACTUATION_CONFIG"} \
-    hardware:=serial serial_port:="$SERIAL_PORT" >"$CONTROLLER_LOG" 2>&1 &
+    serial_port:="$SERIAL_PORT" >"$CONTROLLER_LOG" 2>&1 &
   controller_pid=$!
 
   ready=false
@@ -184,13 +164,13 @@ if (( controller_count == 0 )); then
     state="$(controller_state)"
     [[ -n "$state" && "$state" != "$last" ]] && printf '  controller: %s\n' "$state" && last="$state"
     case "$state" in
-      DISARMED|ARMED)
+      ready)
         ready=true
         break
         ;;
-      FAULT)
-        printf 'Actuation controller entered FAULT:\n' >&2
-        grep -E 'FAULT|ERROR' "$CONTROLLER_LOG" | tail -n 5 >&2
+      stopped)
+        printf 'The actuator node stopped:\n' >&2
+        grep -E 'stopped|ERROR' "$CONTROLLER_LOG" | tail -n 5 >&2
         exit 1
         ;;
     esac
@@ -202,23 +182,19 @@ if (( controller_count == 0 )); then
   fi
 fi
 
-# Keyboard authority must not exceed what the controller itself enforces.
-ctrl_limits="$(for n in throttle_limit steering_limit; do
-  ros2 param get /vehicle_actuation "$n" 2>/dev/null | awk '{print $NF}'; done | tr '\n' ' ')"
-if ! python3 -c 'import sys; t,s,ct,cs=map(float,sys.argv[1:]); sys.exit(not (t<=ct and s<=cs))' \
-    "$THROTTLE_LIMIT" "$STEERING_LIMIT" $ctrl_limits 2>/dev/null; then
-  printf 'Keyboard limits (%s/%s%%) exceed controller limits (%s) or they could not be read.\n' \
-    "$THROTTLE_LIMIT" "$STEERING_LIMIT" "${ctrl_limits:-unknown}" >&2
-  exit 1
+# Keyboard throttle never exceeds what the controller itself enforces.
+ctrl_limit="$(ros2 param get /vehicle_actuation throttle_limit 2>/dev/null | awk '{print $NF}' || true)"
+THROTTLE_LIMIT="$(python3 -c 'import sys; print(min(map(float, sys.argv[1:])))' "$THROTTLE_LIMIT" "$ctrl_limit" 2>/dev/null)" \
+  || { printf 'Could not read the controller throttle limit.\n' >&2; exit 1; }
+if [[ "$(ros2 param get /vehicle_actuation throttle_locked 2>/dev/null)" != *False* ]]; then
+  printf 'Throttle is LOCKED in the actuator node (W/S have no effect); steering works.\n'
 fi
 
-# Never drive against a mock: Foxy lets a node-specific YAML 'hardware: mock' override
-# launch arguments, so verify what the running controller actually opened.
-hardware="$(ros2 param get /vehicle_actuation hardware 2>/dev/null | sed 's/^String value is: //')"
+# Foxy lets a node-specific YAML value override launch arguments: verify the opened port.
 port="$(ros2 param get /vehicle_actuation serial_port 2>/dev/null | sed 's/^String value is: //')"
-if [[ "$hardware" != "serial" || "$port" != "$SERIAL_PORT" ]]; then
-  printf 'Controller is hardware=%s port=%s, not the role-4 serial board %s; refusing.\n' \
-    "${hardware:-?}" "${port:-?}" "$SERIAL_PORT" >&2
+if [[ "$port" != "$SERIAL_PORT" ]]; then
+  printf 'Controller uses port %s, not the role-4 serial board %s; refusing.\n' \
+    "${port:-?}" "$SERIAL_PORT" >&2
   exit 1
 fi
 
@@ -266,7 +242,7 @@ if [[ "${AUDI_CAR_CONTROLLER_ONLY:-0}" == 1 ]]; then
 fi
 
 printf '\nReady. HOLD keys to move; release returns that axis to neutral within 180 ms.\n'
-printf '  E arm | W fwd | S rev | A left | D right | Space neutral | Q e-stop | Esc stop+exit\n'
+printf '  W fwd | S rev | A left | D right | Space neutral | Q e-stop | Esc e-stop+exit | Ctrl-C neutral+exit\n'
 printf 'Max throttle ±%s%% (step %s%%, ramp %s%%/s), max steering ±%s%% (step %s%%, ramp %s%%/s).\n' \
   "$THROTTLE_LIMIT" "$THROTTLE_STEP" "$THROTTLE_RAMP" "$STEERING_LIMIT" "$STEERING_STEP" "$STEERING_RAMP"
 printf 'Units: percent of actuator range (byte = trunc((pct+100)*0.9), 90 = neutral); not m/s or rad.\n\n'

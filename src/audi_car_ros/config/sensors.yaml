@@ -21,7 +21,7 @@ ego_motion_node:
     tach_counts_per_revolution: 60
     encoder_speed_enabled: true   # Validated 2026-12-16: counts/rev (12 runs), circumference (roll-out), direction (roll-out). Measurement only.
     encoder_filter_enabled: false  # 0.25 s sliding window replaces the EMA.
-    forward_direction_value: 1     # Roll-out 2026-12-16: vehicle forward reports direction 1 on both wheels.
+    forward_direction_value: 0     # Steered wheels leading = flag 0 on both wheels (two-way push test 2026-12-17).
     speed_window_s: 0.25
     encoder_filter_constant: 0.3
     encoder_stale_timeout_s: 0.5
@@ -30,7 +30,7 @@ battery_node:
     enabled: false
     # Live-validated 2026-12-15: physical battery/voltage board,
     # CENTER_MEASUREMENT (role 3), firmware 5. Keep disabled by default;
-    # sensor-pack channels are plausible, actuator-pack channel wiring is pending.
+    # 6S system pack only; the 2S actuator pack is wired to the ESC and monitored externally.
     serial_port: "/dev/serial/by-path/pci-0000:00:14.0-usb-0:5.3.2:1.0"
     expected_role: 3
     frame_id: base_link

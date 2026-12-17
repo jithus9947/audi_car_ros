@@ -1,6 +1,6 @@
 # audi_car_ros
 
-Unified ROS 2 Jazzy package for the legacy Audi AADC vehicle. It retains the physically tested role-4 actuator controller and has explicit, role-gated support for legacy sensor boards. The original AADC source, original manuals, and Arduino firmware remain unchanged; prior workspaces are historical only.
+Unified ROS 2 Jazzy package for the legacy Audi AADC vehicle. It has one simple role-4 actuator node and explicit, role-gated support for legacy sensor boards. The original AADC source, original manuals, and Arduino firmware remain unchanged; prior workspaces are historical only.
 
 ## Confirmed status and Arduino roles
 
@@ -18,10 +18,10 @@ Only role 4 is an actuator board. Sensor nodes are disabled by default, require 
 
 | Parameter | Value/status | Evidence |
 |---|---:|---|
-| Wheel circumference | 0.34 m (documented software default) | `src/AADC/.../ConverterWheels/ConverterWheels.{h,cpp}` |
+| Wheel circumference | 0.328 m effective | roll-out 2026-12-16 (AADC default 0.34 m) |
 | Encoder scale | 60 counts/revolution | AADC converter and Hardware Description PDF p.16: 30 slots, both edges |
 | Timestamp unit | microseconds | AADC wheel-speed formula |
-| Wheelbase | 0.370 m (original software default, not measured) | `UltrasonicACC.h` |
+| Wheelbase / front track | 0.360 m / 0.265 m | measured 2026-12-16 |
 | Steering servo travel | 60° servo specification, not confirmed road-wheel range | Hardware Description PDF p.17 |
 | ESC condition | neutral/zero required at startup; speed and steering potentiometers fitted | Hardware Description PDF p.32 |
 | Legacy speed PID defaults | Kp 10, Ki 0.85, Kd 0.01; **not enabled** | `WheelSpeedController.h` |
@@ -38,22 +38,54 @@ source install/setup.bash
 ros2 launch audi_car_ros vehicle.launch.py
 ```
 
-`vehicle.launch.py` is safe by default: mock actuation, sensor links disabled, and no automatic arm. Serial actuation requires separate physical approval, the verified persistent role-4 path, and a single serial owner.
+Use the `audi-*` commands below on the real vehicle; they add the port, duplicate and readiness checks.
 
-## Interfaces and safety
+## Actuator node
 
-- `/ackermann_cmd` — `ackermann_msgs/msg/AckermannDrive`, primary interface.
-- `/cmd_vel` — `geometry_msgs/msg/Twist`, compatibility interface.
-- `/vehicle_actuation/manual_percent` — `geometry_msgs/msg/Vector3`, guarded calibration only.
-- `/vehicle_actuation/command_percent` — stamped direct calibration command.
-- `/vehicle_actuation/teleop_command_percent` — stamped keyboard command; keyboard takes ownership from dashboard neutral traffic.
-- `/vehicle_actuation/arm`, `/vehicle_actuation/stop`, `/vehicle_actuation/reset_fault`.
+`actuation_node` (`/vehicle_actuation`) owns the role-4 Arduino. It identifies the board, holds neutral
+for 10 s, then is ready by itself. There is no arming step: **a command acts immediately.**
 
-Role 4 uses 115200 8N1 with DTR/RTS asserted, board/version verification, startup neutral, explicit arm from fresh neutral, watchdog trigger `1`, timeout neutral, latched stop/e-stop, and recoverable-fault reset. The evidenced emergency-stop/watchdog trigger is `1`; never send `0`.
+| Priority | Topic | Type | Meaning |
+|---|---|---|---|
+| 1 | `/vehicle_actuation/teleop_command_percent` | `Vector3Stamped` | keyboard; has control while `audi-drive` is open |
+| 2 | `/vehicle_actuation/manual_percent` | `geometry_msgs/Vector3` | RQT: x throttle %, y steering % (+right) |
+| 3 | `/vehicle_actuation/command_percent` | `Vector3Stamped` | browser dashboard and Android |
+| 4 | `/ackermann_cmd` | `ackermann_msgs/AckermannDrive` | **primary**: speed m/s, steering_angle rad (+left) |
+| 5 | `/cmd_vel` | `geometry_msgs/Twist` | linear.x m/s, angular.z rad/s (wheelbase 0.360 m) |
 
-Keyboard arming/steering, role-4 communication, stationary Ackermann steering, and reset-fault were previously physically exercised. The keyboard throttle step is now 5% because the former 1% forward command quantized to neutral; steering retains its prior 1% step. This software correction has not been physically retested. Keyboard input is capped at ±20%, and dashboard throttle remains locked. The previous post-shutdown motor-stop failure remains a physical safety blocker until PWM/ESC stopping is measured and verified. `longitudinal_speed_enabled` remains false: nonzero `/ackermann_cmd` and `/cmd_vel` speed must stay gated until physical stop verification and independently measured forward/reverse throttle-to-speed calibration are complete.
+The highest-priority source with a command younger than 250 ms is used; otherwise the output is neutral.
+Publish at 10 Hz or faster. A source that kept
+commanding motion while overridden does not resume when the higher one ends: the output is neutral until it
+pauses for 250 ms or sends neutral.
 
-For a single foreground keyboard session, run `./start_keyboard.sh`. It reuses one healthy role-4 controller or starts one, refuses duplicate/faulted nodes and serial owners, then runs the interactive teleop in the terminal. It leaves sensor nodes and the dashboard untouched. `E` arms, `W/S` command forward/reverse, `A/D` steer, `Space` returns both axes to neutral, and `Q` latches the emergency stop. The script keeps the current ±20% limits, 5% throttle steps, and 1% steering steps; changing limits requires separate physical verification and approval.
+- `/vehicle_actuation/state` (latched): `starting`, `ready` or `stopped`. Details are in `/vehicle_actuation/diagnostics`.
+- `/vehicle_actuation/emergency_stop` (`Bool` true) or the `/vehicle_actuation/stop` service: neutral plus
+  firmware stop, latched until the node restarts. A lost or wrong board stops the node the same way.
+- `/vehicle_actuation/light_mask` (`UInt8`), acknowledged on `light_state` and `light_result`.
+- `throttle_locked: true` in `config/actuation.yaml` forces zero throttle for **every** source, keyboard included;
+  steering still works. The vehicle's own config has it unlocked since 2026-12-17: switch cutoff, key release,
+  e-stop, command timeout and lost connection all stopped the wheels (in the air, 10 %).
+- **The neutral potentiometer can run the motor while neutral is being sent.** After handling the car, check with the
+  wheels raised that they stay still; only the propulsion switch stops this fault.
+- Steering angles use the measured table (raw ±40 %, about +0.276 / −0.222 rad) and are limited there, never
+  extrapolated. Percent commands reach the verified endpoints (raw ±80 %).
+- Speed commands (m/s) use separate measured forward and reverse tables, limited to **+0.75 / −0.53 m/s** (15 %):
+
+  | Throttle | Forward | Reverse |
+  |---|---|---|
+  | 9 % | 0.19 m/s | – |
+  | 10 % (11 % is the same byte) | 0.33 m/s | – |
+  | 12 % | 0.40 m/s (provisional) | 0.22 m/s |
+  | 15 % | 0.75 m/s | 0.53 m/s |
+
+  Open loop: 15 % forward gave 0.63–0.77 m/s, and a 0.55 m/s ROS command gave about 0.61 m/s (2.22 m in 4 s).
+  Values in between are interpolated, not measured; below the lowest measured speed the car may not move. There is no acceleration ramp. 20 % is unmeasured and stays locked.
+- A source that times out (250 ms) with throttle applied stays at neutral until it sends neutral (keyboard: release
+  the key; ROS: speed 0 **and** steering 0), so throttle never jumps back after a dropout. This also applies when a
+  speed publisher was stopped with Ctrl-C: send one zero command before the next nonzero one.
+  A driving program should stream zero first, then the speed; `speed_command.py SPEED SECONDS` (laptop) does that.
+  Verified at command level on the car 2026-12-17 (TX bytes stayed 90 until release); the motor did not run in
+  that test, so physical dropout verification is still pending.
 
 ## Sensor outputs and measured speed
 
@@ -61,15 +93,11 @@ For a single foreground keyboard session, run `./start_keyboard.sh`. It reuses o
 - IMU: `/imu/data_raw` (`sensor_msgs/msg/Imu`), acceleration g→m/s², gyro deg/s→rad/s; no orientation is invented.
 - Raw wheel values: `/wheel/{left,right}_tach`, `/wheel/{left,right}_direction`.
 - Optional encoder feedback: `/wheel/{left,right}_speed_mps`, `/vehicle/measured_speed_mps`, `/ego_motion_node/diagnostics`.
-- Battery: `/battery/*_voltage` and observed pack samples only; no fabricated state of charge.
+- Battery: 6S system pack only (`/battery/sensors*_voltage`, `/battery/state`). The 2S actuator pack is wired directly to
+  the ESC, so it is unavailable here and monitored with an external battery checker.
 
-Encoder speed is disabled in `config/sensors.yaml`. When explicitly enabled after role-6 identification, it uses the documented 0.34 m circumference, 60 counts/revolution, unsigned 32-bit wrap-safe tick/timestamp deltas, microsecond timestamps, and optional first-order filtering (`alpha=0.3`). Vehicle speed publishes only when both wheel samples are fresh and their reported directions agree (`0` forward, `1` reverse). Those values remain documented defaults until verified on the fitted board; this node does not publish odometry.
-
-On 2026-12-15, repeated manually marked revolution tests produced forward deltas of `+81/+78` and `+79/+98`, and reverse deltas of `+105/+78` and `+98/+101` (left/right). Direction fields varied within every capture. One stationary capture held counts for 21.48 s, but the repeated stationary capture advanced both counters by `+6` over 21.00 s. Therefore neither the 60-count reference, stationary count semantics, nor the forward/reverse flag convention is validated on this fitted board, and `encoder_speed_enabled` must remain false.
-
-Role-4 light masks head, brake, reverse, left, right, hazard, and off were physically confirmed with propulsion isolated. Lights are non-motion: the controller accepts any combination of the verified bits (head `0x01`, brake `0x04`, left `0x08`, right `0x10`, reverse `0x20`) on `/vehicle_actuation/light_mask` while DISARMED or ARMED (no arming needed), never during startup or FAULT, and acknowledges on the latched topics `/vehicle_actuation/light_state` and `/vehicle_actuation/light_result`. The dashboard light buttons toggle bits and show the acknowledged mask. Steering is visually centred at `0%`; `+20%` moves right and `-20%` moves left, both returning to straight. The active `steering_limit` is conservatively `20%`, the only physically verified command envelope. Road-wheel angle mapping is unmeasured and must not be inferred.
-
-**2026-12-15 transfer status:** `audi_car_ros` builds on the current Ubuntu 24.04 / ROS 2 Jazzy x86_64 host and `check_system.sh` passes without opening a serial device. The workspace is portable, but Jetson support is not claimed until its Ubuntu release, architecture, JetPack, and ROS installation are checked by `install.sh` on that machine. Re-identify and explicitly configure every persistent serial path after transfer. Keep `hardware:=mock`, sensor nodes disabled, `longitudinal_speed_enabled:=false`, and nonzero standard speed commands blocked until the corresponding physical gates are cleared.
+Calibrated 2026-12-16: 60 counts/revolution, 0.328 m effective circumference, 5.464 mm/count, direction flag 0 = forward (steered wheels leading).
+Speed uses a 0.25 s window and is enabled in the Jetson sensor config. The sign was confirmed by a two-way push test on 2026-12-17 (the earlier flag 1 was wrong).
 
 ## Safe request-only identification of the three remaining boards
 
@@ -89,10 +117,8 @@ Run the same bounded command separately for remaining board 1, board 2, and boar
 
 ## Remaining physical work
 
-1. Request-only identify the three remaining boards and map each physical cable/path.
-2. For the role-6 candidate, verify tach count semantics, timestamp progression/wrap, direction convention, and both-wheel agreement before enabling encoder speed.
-3. Measure wheelbase, road-wheel steering range/centre, and independent forward/reverse throttle-to-speed points before enabling standard speed commands.
-4. With propulsion isolated, measure the Arduino and ESC PWM at neutral, timeout, disarm, stop/e-stop, serial shutdown, and reset. Resolve the physical stopping issue before powered operation through standard speed interfaces.
+1. Measure 20 % forward and reverse with at least 6 m of clear floor, then extend the tables and `throttle_limit`.
+2. Physically verify the neutral hold after a command dropout (command level is verified).
 
 ## Jetson deployment
 
@@ -100,27 +126,30 @@ Transfer source only—never `build/`, `install/`, `log/`, caches, or x86 binari
 
 ## Laptop shortcuts and native RQT
 
-`audi_shell.sh` (sourced from `~/.bashrc`) provides on the laptop: `audi-start`, `audi-controller` (starts the controller
-DISARMED on the Jetson; it keeps running after SSH closes), `audi-controller-stop` (controller only, neutral),
+`audi_shell.sh` (sourced from `~/.bashrc`) provides on the laptop: `audi-start`, `audi-controller` (starts the actuator node
+on the Jetson; it keeps running after SSH closes), `audi-controller-stop` (controller only, neutral),
 `audi-drive`, `audi-dashboard`, `audi-status` (SSH/link + Jetson status), `audi-stop`, `audi-sync`,
 `audi-build`, `audi-topics`, `audi-nodes`, and native RQT: `audi-rqt`, `audi-publisher`,
 `audi-service`, `audi-plot [ultrasonic|imu-accel|imu-gyro|wheels|direction|timestamps|battery|speed]`,
-`audi-monitor` (diagnostics; needs `ros-jazzy-rqt-runtime-monitor`), `audi-link [status|stop]`, and
+`audi-monitor` (diagnostics; needs `ros-jazzy-rqt-runtime-monitor`), `audi-link [start|status|stop]`, and
 the fallback `audi-rqt-remote [publisher|service|plot GROUP]` (Jetson RQT over SSH X11).
 
-Native RQT runs on the laptop (Jazzy) against the Jetson (Foxy) through `ros_link.py`. Both ROS
-graphs remain localhost-only; the link is one SSH session (key auth) whose stdin/stdout carries
-allow-listed messages as field-wise JSON, which avoids Foxy/Jazzy DDS and type-hash differences.
-The first RQT window starts it; it closes ~3 s after the last one exits. Sensors, IMU, wheels,
-battery, controller state, light acknowledgement, diagnostics and `/rosout` are mirrored read-only
-(coalesced to the latest sample, ≤50 Hz per topic). RQT Graph shows the mirror node `jetson_link`;
-`audi-nodes` and `/audi_link/status` list the real Jetson nodes. Upstream, enforced on the Jetson:
-light mask, e-stop (true only) and the stop service always; `manual_percent` plus arm/reset_fault
-only with `AUDI_CAR_RQT_ACTUATION=steering` (throttle must be 0) or `=full`, after typing
-`SUPERVISED`: commissioning only, until physical stopping verification is complete. Heartbeats run
-at 10 Hz both ways; after 0.6 s of silence the Jetson publishes neutral, disarms if the link armed,
-logs to `~/audi_car/run/ros_link.log` and exits (no reconnect or resume); motion samples delivered
->150 ms late are discarded, and the controller's 250 ms command timeout still applies.
+### Daily start (laptop)
+
+```bash
+audi-start          # sensors + dashboard on the Jetson
+audi-controller     # actuator node, waits until ready
+audi-link start     # laptop ROS 2 <-> Jetson, keeps running and reconnects by itself
+```
+
+Then use plain `ros2` commands or RQT in any laptop terminal. Stop with `audi-link stop` and `audi-stop`.
+
+`ros_link.py` mirrors all sensor, state and diagnostic topics under the original node names and forwards
+`/ackermann_cmd`, `/cmd_vel`, `/vehicle_actuation/manual_percent`, `light_mask`, `emergency_stop` and the
+`stop` service. Other Jetson services and parameters are not mirrored; use `ssh audi-jetson` for those.
+It runs over one SSH session with key authentication. Native Foxy-Jazzy DDS is not used: without SROS2 anyone
+on the Wi-Fi could steer the car. Motion samples more than 150 ms late are dropped. After a lost connection or
+a stall over 0.6 s a motion publisher must pause for 0.5 s (stop and start it) before it can drive again.
 
 ## Project organization and handover
 
