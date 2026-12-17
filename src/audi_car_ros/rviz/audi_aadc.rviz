@@ -1,0 +1,95 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Ground grid
+      Plane: XY
+      Plane Cell Count: 20
+      Cell Size: 0.1
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/RobotModel
+      Enabled: true
+      Name: Vehicle frames
+      Description Topic:
+        Value: /robot_description
+      Visual Enabled: true
+      Collision Enabled: false
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Frame Timeout: 15
+      Show Arrows: true
+      Show Axes: true
+      Show Names: true
+    - Class: rviz_default_plugins/Image
+      Enabled: false
+      Name: Front camera (optional)
+      Topic:
+        Value: /camera/image_raw
+    - Class: rviz_default_plugins/Imu
+      Enabled: false
+      Name: IMU (optional)
+      Topic:
+        Value: /imu/data_raw
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: false
+      Name: LiDAR (optional)
+      Topic:
+        Value: /scan
+      Size (m): 0.03
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic front left (optional)
+      Topic:
+        Value: /ultrasonic/front_left
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic front center (optional)
+      Topic:
+        Value: /ultrasonic/front_center
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic front right (optional)
+      Topic:
+        Value: /ultrasonic/front_right
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic rear left (optional)
+      Topic:
+        Value: /ultrasonic/rear_left
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic rear center (optional)
+      Topic:
+        Value: /ultrasonic/rear_center
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic rear right (optional)
+      Topic:
+        Value: /ultrasonic/rear_right
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic side left (optional)
+      Topic:
+        Value: /ultrasonic/side_left
+    - Class: rviz_default_plugins/Range
+      Enabled: false
+      Name: Ultrasonic side right (optional)
+      Topic:
+        Value: /ultrasonic/side_right
+  Global Options:
+    Fixed Frame: base_link
+    Background Color: 48; 48; 48
+    Frame Rate: 30
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 2
+      Pitch: 0.785
+      Yaw: 0.785

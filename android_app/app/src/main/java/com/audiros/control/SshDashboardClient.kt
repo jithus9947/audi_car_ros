@@ -1,0 +1,130 @@
+package com.audiros.control
+
+import android.content.Context
+import android.util.Base64
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchException
+import com.jcraft.jsch.Session
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+data class ConnectionConfig(val host: String, val port: Int, val user: String, val password: String, val knownHostLines: String)
+data class VerifiedHostKey(val hosts: String, val algorithm: String, val sha256Fingerprint: String)
+data class SavedConnectionProfile(val host: String = "<jetson-address>", val port: Int = 22, val user: String = "af", val knownHostLines: String = "", val password: String = "")
+
+class DashboardApiException(val statusCode: Int, val apiCode: String?, override val message: String, val payload: JSONObject) : IllegalStateException(message)
+class DashboardTransportException(val stage: String, override val message: String, cause: Throwable? = null) :
+    IllegalStateException(message, cause)
+
+private val supportedKnownHostAlgorithms = setOf("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa", "rsa-sha2-256", "rsa-sha2-512")
+private val hostKeyPreference = listOf(
+    "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+    "rsa-sha2-512", "rsa-sha2-256", "ssh-rsa", "ssh-ed25519",
+)
+fun parseVerifiedKnownHosts(text: String): List<VerifiedHostKey> {
+    val result = mutableListOf<VerifiedHostKey>()
+    text.lineSequence().forEachIndexed { index, raw ->
+        val line = raw.trim(); if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
+        val fields = line.split(Regex("\\s+"))
+        require(fields.size >= 3 && !fields[0].startsWith("@")) { "known_hosts line ${index + 1} must be: host[,alias] algorithm base64-key" }
+        require(fields[1] in supportedKnownHostAlgorithms) { "known_hosts line ${index + 1} uses unsupported key type '${fields[1]}'. Use verified ED25519, ECDSA, or RSA entries." }
+        val rawKey = try { Base64.decode(fields[2], Base64.DEFAULT) } catch (_: IllegalArgumentException) { throw IllegalArgumentException("known_hosts line ${index + 1} contains invalid Base64 key data.") }
+        require(rawKey.size >= 16) { "known_hosts line ${index + 1} contains an invalid key." }
+        result += VerifiedHostKey(fields[0], fields[1], "SHA256:" + Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(rawKey), Base64.NO_WRAP or Base64.NO_PADDING))
+    }
+    require(result.isNotEmpty()) { "Paste at least one independently verified OpenSSH known_hosts entry." }
+    return result
+}
+fun normalizedKnownHosts(text: String): String { parseVerifiedKnownHosts(text); return text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.joinToString("\n") { it.split(Regex("\\s+")).take(3).joinToString(" ") } + "\n" }
+private fun verifiedHostKeyAlgorithms(config: ConnectionConfig): String? {
+    val host = config.host.trim()
+    val matchingHosts = if (config.port == 22) setOf(host) else setOf("[$host]:${config.port}")
+    val verified = parseVerifiedKnownHosts(config.knownHostLines)
+        .filter { entry -> entry.hosts.split(',').any { it in matchingHosts } }
+        .map { it.algorithm }
+        .toSet()
+    return hostKeyPreference.filter { it in verified }.takeIf { it.isNotEmpty() }?.joinToString(",")
+}
+
+@Suppress("DEPRECATION")
+class ConnectionProfileStore(context: Context) {
+    private val preferences = EncryptedSharedPreferences.create(context, "audi_verified_ssh_profile", MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(), EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+    fun load() = SavedConnectionProfile(preferences.getString("host", "<jetson-address>").orEmpty(), preferences.getInt("port", 22), preferences.getString("user", "af").orEmpty(), preferences.getString("known_hosts", "").orEmpty(), preferences.getString("password", "").orEmpty())
+    fun saveVerified(config: ConnectionConfig, savePassword: Boolean) { preferences.edit().putString("host", config.host.trim()).putInt("port", config.port).putString("user", config.user.trim()).putString("known_hosts", normalizedKnownHosts(config.knownHostLines)).apply { if (savePassword) putString("password", config.password) else remove("password") }.apply() }
+}
+
+/** SSH tunnel to Jetson localhost dashboard only. Strict host verification remains mandatory. */
+class SshDashboardClient(private val filesDir: File) {
+    private var session: Session? = null
+    private var localPort: Int = -1
+    private val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).build()
+    @Synchronized fun connect(config: ConnectionConfig) {
+        disconnect(); require(config.host.isNotBlank()) { "Jetson IP address or hostname is required." }; require(config.user.isNotBlank()) { "SSH username is required." }; require(config.port in 1..65535) { "SSH port must be between 1 and 65535." }
+        File(filesDir, "known_hosts").apply { writeText(normalizedKnownHosts(config.knownHostLines)) }.also { knownHosts ->
+            val jsch = JSch().apply { setKnownHosts(knownHosts.absolutePath) }
+            try {
+                val verifiedAlgorithms = verifiedHostKeyAlgorithms(config)
+                val next = jsch.getSession(config.user.trim(), config.host.trim(), config.port).apply {
+                    setPassword(config.password)
+                    setConfig("StrictHostKeyChecking", "yes")
+                    setConfig("PreferredAuthentications", "publickey,password,keyboard-interactive")
+                    // Negotiate only host-key types the operator supplied for this endpoint.
+                    // ECDSA is preferred when it is also independently verified and known to work.
+                    verifiedAlgorithms?.let { setConfig("server_host_key", it) }
+                    connect(8_000)
+                }
+                localPort = next.setPortForwardingL(0, "127.0.0.1", 8088); session = next
+            } catch (error: Exception) { disconnect(); throw IllegalStateException(connectionError(error, verifiedHostKeyAlgorithms(config)), error) }
+        }
+    }
+    @Synchronized fun disconnect() { runCatching { session?.disconnect() }; session = null; localPort = -1 }
+    fun connected() = session?.isConnected == true && localPort > 0
+    fun getStatus(): JSONObject = request("GET", "/api/status", null)
+    fun post(path: String, body: JSONObject = JSONObject()): JSONObject = request("POST", path, body)
+    private fun request(method: String, path: String, body: JSONObject?): JSONObject {
+        if (!connected()) throw DashboardTransportException(
+            "ssh", "SSH session or local port forward is not connected."
+        )
+        val builder = Request.Builder().url("http://127.0.0.1:$localPort$path")
+        if (method == "POST") builder.post((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType()))
+        try {
+            http.newCall(builder.build()).execute().use { response ->
+                val content = response.body?.string().orEmpty(); val payload = runCatching { JSONObject(content.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+                if (!response.isSuccessful) throw DashboardApiException(response.code, payload.optString("code").ifBlank { null }, payload.optString("error").ifBlank { "Dashboard HTTP ${response.code}" }, payload)
+                return payload
+            }
+        } catch (error: DashboardApiException) {
+            throw error
+        } catch (error: IOException) {
+            throw DashboardTransportException(
+                "tunnel",
+                "Local SSH port-forward/dashboard transport failed: ${error.message ?: error.javaClass.simpleName}",
+                error
+            )
+        }
+    }
+    private fun connectionError(error: Exception, verifiedAlgorithms: String?): String {
+        val raw = (error as? JSchException)?.message ?: error.message ?: error.javaClass.simpleName
+        return when {
+            raw.contains("reject HostKey", true) || raw.contains("HostKey has been changed", true) -> {
+                if (verifiedAlgorithms == "ssh-ed25519") {
+                    "ED25519 host key rejected. The maintained SSH library supports ED25519, so strict verification found no exact match for the server key. Recheck the current Jetson ED25519 SHA-256 fingerprint and use '[host]:port' only for a non-default SSH port. ECDSA remains accepted only when its separately verified entry is supplied."
+                } else {
+                    "Host key rejected. Strict verification is active: confirm the IP/port matches the verified entry and compare its SHA-256 fingerprint."
+                }
+            }
+            raw.contains("Algorithm negotiation fail", true) -> "No compatible SSH host-key algorithm. The app accepts verified ED25519, ECDSA, and RSA keys. Server detail: $raw"
+            raw.contains("Auth fail", true) -> "SSH authentication failed after host-key verification. Check username/password. Server detail: $raw"
+            else -> "SSH connection failed: $raw"
+        }
+    }
+}

@@ -1,0 +1,5 @@
+# >=3.3 for exclusive port locking; Jetson (Ubuntu 20.04) ships 3.4.
+# ROS Python packages (rclpy and message packages) are installed by the ROS distribution,
+# not by pip. Install this dependency through the system package python3-serial when possible.
+pyserial>=3.3,<4
+# Dashboard uses only Python's standard-library HTTP server plus ROS Python APIs.

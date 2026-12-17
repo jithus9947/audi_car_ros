@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<!--
+  Minimal static description for visualization only. It does not command hardware.
+  Axle separation is the original AADC software default (0.370 m), not a surveyed
+  vehicle measurement. The five rear/side ultrasonic poses and lidar pose are from
+  the GPL reference launch and remain unverified on this vehicle. All other sensor
+  poses and wheel track/diameters are intentionally zero/unmodelled pending survey.
+-->
+<robot name="audi_aadc">
+  <link name="base_link"/>
+
+  <!-- Origin is assumed midway between axles solely for a symmetric display. -->
+  <link name="front_axle_link"/>
+  <joint name="front_axle_joint" type="fixed">
+    <parent link="base_link"/><child link="front_axle_link"/>
+    <origin xyz="0.185 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="rear_axle_link"/>
+  <joint name="rear_axle_joint" type="fixed">
+    <parent link="base_link"/><child link="rear_axle_link"/>
+    <origin xyz="-0.185 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Wheel lateral offsets and diameters are unknown; links are frame placeholders. -->
+  <link name="front_left_wheel_link"/><joint name="front_left_wheel_joint" type="fixed"><parent link="front_axle_link"/><child link="front_left_wheel_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="front_right_wheel_link"/><joint name="front_right_wheel_joint" type="fixed"><parent link="front_axle_link"/><child link="front_right_wheel_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="rear_left_wheel_link"/><joint name="rear_left_wheel_joint" type="fixed"><parent link="rear_axle_link"/><child link="rear_left_wheel_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="rear_right_wheel_link"/><joint name="rear_right_wheel_joint" type="fixed"><parent link="rear_axle_link"/><child link="rear_right_wheel_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+
+  <!-- Camera and IMU positions/orientations require a physical survey. -->
+  <link name="front_camera_link"/><joint name="front_camera_joint" type="fixed"><parent link="base_link"/><child link="front_camera_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="imu_link"/><joint name="imu_joint" type="fixed"><parent link="base_link"/><child link="imu_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+
+  <!-- Reference-only transform: ros_adas2019/launch/vehicle.py. -->
+  <link name="lidar_link"/><joint name="lidar_joint" type="fixed"><parent link="base_link"/><child link="lidar_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+
+  <!-- Five source-backed but unverified rear/side ultrasonic mounting transforms. -->
+  <link name="base_link_ultrasonic_side_left"/><joint name="ultrasonic_side_left_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_side_left"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_rear_left"/><joint name="ultrasonic_rear_left_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_rear_left"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_rear_center"/><joint name="ultrasonic_rear_center_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_rear_center"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_rear_right"/><joint name="ultrasonic_rear_right_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_rear_right"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_side_right"/><joint name="ultrasonic_side_right_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_side_right"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+
+  <!-- Remaining ultrasonic locations have no source-backed mounting data. -->
+  <link name="base_link_ultrasonic_front_left"/><joint name="ultrasonic_front_left_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_front_left"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_front_center_left"/><joint name="ultrasonic_front_center_left_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_front_center_left"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_front_center"/><joint name="ultrasonic_front_center_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_front_center"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_front_center_right"/><joint name="ultrasonic_front_center_right_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_front_center_right"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_front_right"/><joint name="ultrasonic_front_right_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_front_right"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_rear_center_left"/><joint name="ultrasonic_rear_center_left_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_rear_center_left"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+  <link name="base_link_ultrasonic_rear_center_right"/><joint name="ultrasonic_rear_center_right_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_rear_center_right"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
+</robot>

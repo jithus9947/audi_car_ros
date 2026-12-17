@@ -1,0 +1,15 @@
+# Raw steering measurements 2026-12-16 (user-measured; propulsion isolated, audi-steer holding exact %).
+# Method: straight edge on each front wheel projected onto a wall 400 mm longitudinally from the wheel centre;
+# mirrored ruler directions. Left angle = atan(30/400) - atan(B_left/400); right angle = atan(B_right/400) - atan(42/400);
+# +angle = left (REP-103). Equivalent bicycle angle = least-squares fit of both wheels to ideal Ackermann
+# (L 0.360 m, t 0.265 m); user-proposed values reproduced independently (diff 0.00 deg).
+command_percent,left_B_mm,right_B_mm,left_angle_deg,right_angle_deg,bicycle_fit_deg,residual_left_deg,residual_right_deg
+-40,-96,146,17.78,14.06,15.82,0.23,-0.34
+-30,-76,116,15.05,10.18,12.75,1.18,-1.62
+-20,-48,90,11.13,6.69,9.07,1.50,-1.89
+-10,-24,62,7.72,2.82,5.42,2.11,-2.42
+0,30,42,0.00,0.00,0.00,0.00,0.00
+10,48,6,-2.55,-5.13,-3.90,1.25,-1.13
+20,70,-30,-5.64,-10.28,-8.13,2.10,-1.70
+30,86,-42,-7.84,-11.99,-10.06,1.61,-1.25
+40,114,-56,-11.62,-13.96,-12.73,0.16,-0.12

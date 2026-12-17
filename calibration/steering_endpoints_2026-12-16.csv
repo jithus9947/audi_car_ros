@@ -1,0 +1,17 @@
+# E1 supervised steering endpoint test 2026-12-16 (propulsion electrically isolated, endpoint-test controller,
+# audi-steer ramp 10 %/s, raw Arduino %). User-observed result per side.
+raw_percent,left,right
+40,pass,pass
+45,pass,pass
+50,pass,pass
+55,pass,pass
+60,pass,pass
+65,pass,pass
+70,pass,pass
+75,pass,pass
+80,pass,pass
+85,pass,pass
+90,pass,pass
+95,stop,stop
+100,stop,stop
+# Approved endpoints (user choice): raw -80 / +80 (10 % margin inside the last clean +/-90).
