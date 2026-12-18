@@ -134,6 +134,14 @@ on the Jetson; it keeps running after SSH closes), `audi-controller-stop` (contr
 `audi-monitor` (diagnostics; needs `ros-jazzy-rqt-runtime-monitor`), `audi-link [start|status|stop]`, and
 the fallback `audi-rqt-remote [publisher|service|plot GROUP]` (Jetson RQT over SSH X11).
 
+### LiDAR (RPLIDAR A2M8)
+
+`audi-lidar-start` starts the driver on the Jetson and, on the laptop, the `/scan` stream; `audi-lidar-view` opens RViz2;
+`audi-lidar-stop` stops the motor, driver and stream; `audi-lidar-status` shows the state. This is independent of the vehicle
+nodes: `audi-stop` does not stop the LiDAR. The driver is the official `ros-foxy-rplidar-ros` 2.0.2 package, unpacked without sudo
+in `~/audi_car/drivers/rplidar` on the Jetson (repeat with `apt-get download` and `dpkg -x`). The data uses its own SSH session
+(`lidar_stream.py`), not `ros_link.py`. Interface: `PERCEPTION_ANDROID_HANDOVER.md`.
+
 ### Daily start (laptop)
 
 ```bash

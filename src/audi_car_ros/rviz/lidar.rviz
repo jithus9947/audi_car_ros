@@ -1,0 +1,50 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Grid 1 m
+      Plane: XY
+      Plane Cell Count: 20
+      Cell Size: 1
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/Axes
+      Enabled: true
+      Name: LiDAR origin (red = x, green = y)
+      Length: 0.3
+      Radius: 0.02
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Name: LiDAR scan
+      Topic:
+        Value: /scan
+        Depth: 1
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        History Policy: Keep Last
+      Style: Points
+      Size (Pixels): 4
+      Color Transformer: FlatColor
+      Color: 0; 255; 120
+      Decay Time: 0
+  Global Options:
+    Fixed Frame: lidar_link
+    Background Color: 32; 32; 32
+    Frame Rate: 30
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/TopDownOrtho
+      Scale: 80
+      X: 0
+      Y: 0
+      Angle: 0
+Window Geometry:
+  Width: 1200
+  Height: 800
