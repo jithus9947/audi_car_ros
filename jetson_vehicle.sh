@@ -24,10 +24,10 @@ die() { printf 'jetson_vehicle: %s\n' "$*" >&2; exit 1; }
 # The command line is checked too: after a reboot an old pid file may name an unrelated process.
 alive() {
   local pat pid
-  case "$1" in sensors) pat='sensors\.launch\.py' ;; dashboard) pat='web_dashboard/dashboard\.py' ;; *) return 1 ;; esac
+  case "$1" in sensors) pat='sensors\.launch\.py' ;; dashboard) pat='(lib/audi_car_ros/dashboard|web_dashboard/dashboard\.py)( |$)' ;; *) return 1 ;; esac
   [[ -f "$RUN/$1.pid" ]] || return 1
   pid="$(cat "$RUN/$1.pid")"
-  [[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -q "$pat"
+  [[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -qE "$pat"
 }
 our_nodes() { ros2 node list 2>/dev/null | grep -E '^/(vehicle_actuation|teleop_node|ultrasonic_node|ego_motion_node|battery_node|arduino_identification)$' || true; }
 
@@ -104,7 +104,7 @@ start() {
   if alive dashboard; then
     printf 'dashboard already running (pid %s)\n' "$(cat "$RUN/dashboard.pid")"
   else
-    run_detached python3 "$ROOT/web_dashboard/dashboard.py" >"$RUN/dashboard.log" 2>&1 &
+    run_detached python3 "$(ros2 pkg prefix audi_car_ros)/lib/audi_car_ros/dashboard" >"$RUN/dashboard.log" 2>&1 &
     echo $! >"$RUN/dashboard.pid"
     printf 'dashboard started on 127.0.0.1:8088 (log %s)\n' "$RUN/dashboard.log"
   fi
