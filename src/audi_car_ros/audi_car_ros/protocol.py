@@ -1,7 +1,13 @@
-"""Legacy AADC actuator MCU/board wire protocol; no ROS or serial dependencies.
+"""Legacy AADC Arduino wire protocol; no ROS or serial dependencies.
 
-Protocol facts come from aadcBase/arduino/helper/{arduino_protocol.h,
-arduino_com_helpers.h,arduino_com_client.cpp}. See README and NOTICE.
+Frame on the wire: STX(0x02), byte-stuffed body, ETX(0x03). Inside the body every 0x02, 0x03 and
+0x1B is preceded by ESC(0x1B). Unstuffed body (at most MAX_FRAME bytes):
+
+    id:u8  len:u8  timestamp:u32 LE  payload[len]  fletcher16:u16 LE (over id..payload)
+
+Reconstructed from the original AADC host code (aadcBase/arduino/helper/arduino_protocol.h,
+arduino_com_helpers.h, arduino_com_client.cpp); no firmware source was available. Behaviour, including
+float rounding, deliberately matches that code so the unmodified firmware sees identical bytes.
 """
 from __future__ import annotations  # Python 3.8 (Jetson/Foxy) support
 
@@ -118,7 +124,12 @@ class Decoder:
 
 
 def percent_to_servo(value: float) -> int:
-    """Match legacy float32 clamp/add/multiply/truncate, NOT SI-unit conversion."""
+    """Actuator percent [-100, 100] -> servo byte [0, 180]; 0 % = 90 (neutral).
+
+    byte = trunc(f32(f32(clamp(p) + 100) * 0.9)), reproducing the legacy float32 arithmetic.
+    The truncation makes neighbouring percents share a byte (10 % and 11 % both give 99).
+    This is a wire conversion only, not an SI (m/s or rad) mapping.
+    """
     if not math.isfinite(value):
         raise ValueError('actuator percentage must be finite')
 
@@ -130,6 +141,7 @@ def percent_to_servo(value: float) -> int:
 
 
 def actuator_frame(command: Command, value: int = 1) -> bytes:
+    """Encode one role-4 command; values outside what the legacy host ever sent are rejected."""
     if command == Command.REQUEST:
         return encode(Frame(command, b''))
     if command in (Command.STEERING, Command.THROTTLE):

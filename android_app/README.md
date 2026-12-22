@@ -8,17 +8,18 @@ or Arduino dependency.
 
 - The app never trusts an SSH host key automatically: paste a full OpenSSH
   `known_hosts` entry verified independently.
-- Motion controls fail closed until the Jetson dashboard exposes the exclusive-owner
-  lease described in `INTEGRATION_HANDOVER.md`.
+- Motion controls are enabled only while the Jetson actuator reports `ready`; the API is
+  described in `../ANDROID_BACKEND_HANDOVER.md` (the former owner-lease API was removed on
+  2026-12-17).
 - Emergency stop is a request to the existing Jetson controller, not an independent
   physical cutoff or physical-stop acknowledgement.
-- Propulsion must remain disabled during Android application development.
+- Test new app versions with the wheels raised and a hand at the propulsion switch.
 
 ## Build
 
 ```bash
 export ANDROID_HOME="$HOME/Android/Sdk"
-cd /home/ros/audi_car/audi_car_ros/android_app
+cd audi_car_ros/android_app   # JDK 17 or newer (built with OpenJDK 21)
 ./gradlew assembleDebug
 ```
 
