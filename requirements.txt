@@ -1,5 +1,15 @@
-# >=3.3 for exclusive port locking; Jetson (Ubuntu 20.04) ships 3.4.
-# ROS Python packages (rclpy and message packages) are installed by the ROS distribution,
-# not by pip. Install this dependency through the system package python3-serial when possible.
-pyserial>=3.3,<4
-# Dashboard uses only Python's standard-library HTTP server plus ROS Python APIs.
+# Python packages that are NOT provided by ROS 2. Install them through the system package manager when
+# possible (shown on the right); pip is only a fallback. Never install rclpy or ROS message packages with pip.
+#
+# All platforms (laptop Ubuntu 24.04/Jazzy and Jetson Ubuntu 20.04/Foxy, Python 3.8+):
+pyserial>=3.3,<4            # apt: python3-serial   (>=3.3 for exclusive port locking; Jetson ships 3.4)
+#
+# Laptop only (not installable with pip):
+#   key_window.py (audi-drive)   apt: python3-tk
+#   ros_link.py                  apt: ros-jazzy-rosidl-runtime-py (part of ros-base)
+#
+# Tests only:
+#   pytest, PyYAML               apt: python3-pytest python3-yaml
+#
+# The web dashboard uses only the Python standard library and ROS. Camera dependencies are not part
+# of this branch.
