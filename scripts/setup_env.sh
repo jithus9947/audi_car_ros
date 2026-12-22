@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Source this file: source /path/to/audi_car_ros/setup_env.sh
+# Source this file: source /path/to/audi_car_ros/scripts/setup_env.sh
 # It sources ROS Jazzy (laptop, Ubuntu 24.04) or Foxy (Jetson, Ubuntu 20.04) and this workspace.
 
-_audi_car_ros_setup_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+_audi_car_ros_setup_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 _audi_car_ros_fail() {
   printf 'audi_car_ros setup: %s\n' "$*" >&2
   return 1 2>/dev/null || exit 1
@@ -13,11 +13,11 @@ for _d in jazzy foxy; do
   [[ -f "/opt/ros/$_d/setup.bash" ]] && { _audi_car_ros_distro="$_d"; break; }
 done
 if [[ -z "$_audi_car_ros_distro" ]]; then
-  _audi_car_ros_fail 'Neither ROS 2 Jazzy nor Foxy is installed under /opt/ros. Run ./install.sh first.'
+  _audi_car_ros_fail 'Neither ROS 2 Jazzy nor Foxy is installed under /opt/ros. Install ROS 2 first (see README).'
   return 1 2>/dev/null || exit 1
 fi
 if [[ ! -f "$_audi_car_ros_setup_dir/install/setup.bash" ]]; then
-  _audi_car_ros_fail "workspace is not built: $_audi_car_ros_setup_dir/install/setup.bash is missing. Run ./install.sh or colcon build first."
+  _audi_car_ros_fail "workspace is not built: $_audi_car_ros_setup_dir/install/setup.bash is missing. Run colcon build first (see README)."
   return 1 2>/dev/null || exit 1
 fi
 

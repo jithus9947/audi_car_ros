@@ -10,15 +10,16 @@
 # Actuation (role 4) is started only by start_keyboard.sh on an operator's explicit request.
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+SCRIPTS="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(dirname "$SCRIPTS")"
 BASE="$(dirname "$ROOT")"
 HW_ENV="$BASE/jetson_hardware.env"
 SENSORS_YAML="$BASE/sensors_jetson.yaml"
 ACT_YAML="$BASE/actuation_jetson.yaml"
 RUN="$BASE/run"
 mkdir -p "$RUN"
-source "$ROOT/setup_env.sh" >/dev/null
-source "$ROOT/controller_lib.sh"
+source "$SCRIPTS/setup_env.sh" >/dev/null
+source "$SCRIPTS/controller_lib.sh"
 
 die() { printf 'jetson_vehicle: %s\n' "$*" >&2; exit 1; }
 # The command line is checked too: after a reboot an old pid file may name an unrelated process.
@@ -122,7 +123,7 @@ status() {
   our_nodes | sed 's/^/  /'
   local pids; pids="$(controller_pids | tr '\n' ' ')"
   if [[ -n "$pids" ]]; then
-    printf 'controller: pid %s state %s\n' "$pids" "$(python3 "$ROOT/controller_state.py" 5 2>/dev/null || echo unknown)"
+    printf 'controller: pid %s state %s\n' "$pids" "$(python3 "$SCRIPTS/controller_state.py" 5 2>/dev/null || echo unknown)"
     [[ "$pids" =~ ^[0-9]+\ $ ]] || printf 'WARNING: more than one controller process; run controller-stop.\n'
   else
     printf 'controller: stopped\n'
@@ -135,7 +136,7 @@ status() {
   return 0
 }
 
-controller() { cd "$ROOT" && AUDI_CAR_CONTROLLER_ONLY=1 AUDI_CAR_CONTROLLER_DETACH=1 exec ./start_keyboard.sh; }
+controller() { cd "$ROOT" && AUDI_CAR_CONTROLLER_ONLY=1 AUDI_CAR_CONTROLLER_DETACH=1 exec "$SCRIPTS/start_keyboard.sh"; }
 
 controller_only_stop() {
   [[ -n "$(controller_pids)$(controller_launch_pids)" ]] || { printf 'controller already stopped\n'; return 0; }

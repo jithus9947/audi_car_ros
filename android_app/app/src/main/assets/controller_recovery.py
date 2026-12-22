@@ -23,7 +23,9 @@ def report(text):
 
 def recover():
     root = Path(os.environ.get("AUDI_CAR_WORKSPACE", str(Path.home() / "audi_car/audi_car_ros")))
-    script = root / "jetson_vehicle.sh"
+    script = root / "scripts" / "jetson_vehicle.sh"
+    if not script.is_file():
+        script = root / "jetson_vehicle.sh"  # deployments from before the scripts/ layout
     if not Path("/etc/nv_tegra_release").is_file():
         raise RuntimeError("Recovery requires the Jetson, not the laptop.")
     if not script.is_file() or not os.access(str(script), os.X_OK):

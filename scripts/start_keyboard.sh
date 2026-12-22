@@ -5,7 +5,8 @@
 # with AUDI_CAR_CONTROLLER_DETACH=1 it keeps running until audi-controller-stop / audi-stop.
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+SCRIPTS="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+ROOT="$(dirname "$SCRIPTS")"
 # Per-host identified ports (Jetson) live outside the synced workspace.
 HW_ENV="$ROOT/../jetson_hardware.env"
 [[ -f "$HW_ENV" ]] && source "$HW_ENV"
@@ -31,8 +32,8 @@ controller_pid=""
 saved_delay=""
 saved_interval=""
 
-source "$ROOT/setup_env.sh"
-source "$ROOT/controller_lib.sh"
+source "$SCRIPTS/setup_env.sh"
+source "$SCRIPTS/controller_lib.sh"
 
 exec 9>"$LOCK_FILE"
 if ! flock -n 9; then
@@ -85,7 +86,7 @@ node_count() {
 }
 
 controller_state() {
-  python3 "$ROOT/controller_state.py" 5 2>/dev/null || true
+  python3 "$SCRIPTS/controller_state.py" 5 2>/dev/null || true
 }
 
 if [[ "$(node_count /teleop_node)" != "0" ]]; then
@@ -224,7 +225,7 @@ fi
 if [[ "${AUDI_CAR_CONTROLLER_ONLY:-0}" == 1 ]]; then
   # Same verified serial role-4 controller, no keyboard: for RQT/dashboard bench use.
   printf '\nController-only: role-4 serial controller %s is %s. No teleop started.\n' \
-    "$SERIAL_PORT" "$(python3 "$ROOT/controller_state.py" 5 2>/dev/null || echo '?')"
+    "$SERIAL_PORT" "$(python3 "$SCRIPTS/controller_state.py" 5 2>/dev/null || echo '?')"
   if [[ -z "$controller_pid" ]]; then
     printf 'Controller was already running (not owned by this command).\n'
     exit 0
