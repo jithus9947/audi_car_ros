@@ -9,7 +9,7 @@ or Arduino dependency.
 - The app never trusts an SSH host key automatically: paste a full OpenSSH
   `known_hosts` entry verified independently.
 - Motion controls are enabled only while the Jetson actuator reports `ready`; the API is
-  described in `../ANDROID_BACKEND_HANDOVER.md` (the former owner-lease API was removed on
+  described in `../docs/ros_interfaces.md` (Dashboard HTTP API) (the former owner-lease API was removed on
   2026-12-17).
 - Emergency stop is a request to the existing Jetson controller, not an independent
   physical cutoff or physical-stop acknowledgement.

@@ -206,7 +206,7 @@ if ! ros2 topic info /vehicle_actuation/teleop_command_percent 2>/dev/null \
 fi
 
 if [[ -n "${SSH_CONNECTION:-}" ]]; then
-  # Over SSH the keystrokes (and autorepeat) come from the laptop: jetson.sh drive sets
+  # Over SSH the keystrokes (and autorepeat) come from the remote computer; the caller sets
   # the laptop's repeat delay. Never touch the vehicle computer's desktop settings.
   printf 'Remote session: key repeat is set by the laptop wrapper.\n'
 elif command -v gsettings >/dev/null \

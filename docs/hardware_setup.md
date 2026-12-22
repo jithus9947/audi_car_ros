@@ -70,10 +70,9 @@ method is described in the documentation repository, section 6. Never copy table
 ## 6. LiDAR
 
 The RPLIDAR A2M8 appears as a CP2102 USB serial adapter; `launch/lidar.launch.py` uses its
-`/dev/serial/by-id/usb-Silicon_Labs_CP2102_...` name (change `PORT` there for another adapter). See
-`PERCEPTION_ANDROID_HANDOVER.md` for status and limitations.
+`/dev/serial/by-id/usb-Silicon_Labs_CP2102_...` name (or pass `serial_port:=`). Orientation and mounting pose are not measured.
 
 ## 7. Network
 
-Nothing listens on the network: ROS discovery is localhost-only (`setup_env.sh`) and the dashboard binds to
+Nothing listens on the network: ROS discovery is localhost-only (`scripts/setup_env.sh` or the exports in the README) and the dashboard binds to
 `127.0.0.1`. All access is through SSH with keys. Do not set `AUDI_CAR_ROS_NETWORK=1` on the vehicle.

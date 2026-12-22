@@ -5,8 +5,7 @@
 pyserial>=3.3,<4            # apt: python3-serial   (>=3.3 for exclusive port locking; Jetson ships 3.4)
 #
 # Laptop only (not installable with pip):
-#   key_window.py (audi-drive)   apt: python3-tk
-#   ros_link.py                  apt: ros-jazzy-rosidl-runtime-py (part of ros-base)
+#   none
 #
 # Tests only:
 #   pytest, PyYAML               apt: python3-pytest python3-yaml

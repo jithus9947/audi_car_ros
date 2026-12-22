@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Vehicle-computer helper (runs ON the Jetson; the laptop calls it through jetson.sh).
+# Vehicle-computer helper (runs ON the vehicle computer, locally or over SSH).
 #   identify  request-only Arduino identification -> ../jetson_hardware.env, ../sensors_jetson.yaml
 #   start     sensors + dashboard (127.0.0.1:8088) in the background; never starts actuation
 #   status    nodes, controller state, serial ownership

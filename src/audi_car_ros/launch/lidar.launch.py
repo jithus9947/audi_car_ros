@@ -1,6 +1,6 @@
 """RPLIDAR A2M8 only: publishes sensor_msgs/LaserScan on /scan. Never touches vehicle nodes.
 
-Runs on the Jetson through lidar.sh, which puts the user-space driver on the ROS paths.
+Needs the rplidar_ros package on the ROS paths.
 No transform is published: the LiDAR mounting position has not been measured on this car.
 """
 from launch import LaunchDescription

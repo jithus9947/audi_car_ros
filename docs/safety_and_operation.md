@@ -38,8 +38,7 @@ After an e-stop: find the cause, then restart the launch.
 ## Dropouts
 
 If a source stops sending while throttle is applied, the actuator holds neutral **until that source sends
-both axes at zero**. A ROS program must therefore publish zero first, then its speed (`speed_command.py`
-does this). After a link stall > 0.6 s, a motion publisher must pause 0.5 s before it can drive again.
+both axes at zero**. A ROS program must therefore publish zero first, then its speed. After a link stall > 0.6 s, a motion publisher must pause 0.5 s before it can drive again.
 
 ## Data logging
 

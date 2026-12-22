@@ -1,6 +1,6 @@
 # ROS 2 interface reference
 
-All names are on the Jetson; `ros_link.py` mirrors the ones marked **L** to the laptop (→ = laptop to Jetson).
+All names are on the vehicle computer. Entries marked **L** are the ones usually monitored from a remote computer (→ = sent from there).
 
 ## Actuator: `/vehicle_actuation` (`actuation_node`)
 
@@ -71,5 +71,37 @@ are fresh and agree in direction.
 ## Teleop: `teleop_node`
 
 Publishes `/vehicle_actuation/teleop_command_percent` and `/vehicle_actuation/emergency_stop`; reads key
-states from the terminal, or from a FIFO (`key_state_fifo`) written by the optional laptop key window `key_window.py`. Ramps: throttle 10 %/s, steering
+states from the terminal, or from a FIFO (`key_state_fifo`) written by an optional external key-state program. Ramps: throttle 10 %/s, steering
 40 %/s; deadman 180 ms per axis.
+
+## Dashboard HTTP API (`dashboard`, 127.0.0.1:8088)
+
+Reached only through an SSH port forward (`ssh -N -L 8088:127.0.0.1:8088 <vehicle-host>`). Its own 200 ms deadman sends neutral.
+
+| Request | Body | Effect |
+|---|---|---|
+| `GET /api/status` | – | all telemetry (actuator state, sensors, battery) |
+| `POST /api/command` | `{"client":"android","throttle_percent":0,"steering_percent":0}` | always send **both** axes |
+| `POST /api/neutral` | `{}` | both axes to zero |
+| `POST /api/light` | `{"mask":int}` | head 1, brake 4, left 8, right 16, reverse 32 (hazard 24, off 0); any combination |
+| `POST /api/estop` | `{}` | neutral + emergency stop, **latched until the actuator node is restarted** on the Jetson |
+
+
+## Troubleshooting
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| Wheels turn although neutral is sent | ESC neutral trim (potentiometer) disturbed | propulsion switch off; re-trim with wheels raised. No software fix |
+| State stays `starting` / goes `stopped` with "no board info" | wrong port, board not powered, DTR/RTS off, another process owns the port | `ros2 topic echo /vehicle_actuation/diagnostics`; re-identify the boards; check USB hub power |
+| `stopped: wrong board role N` | ports swapped after rewiring | re-identify the boards and update the serial paths (generated configs relock the throttle) |
+| Steering works, throttle does not | `throttle_locked: true` | intended until stop paths are checked; see `docs/hardware_setup.md` §3 |
+| Throttle stays 0 after a pause or Ctrl-C | neutral hold after a dropout | send one zero command (release keys; ROS: speed 0 and steering 0) |
+| Warning "… held after a dropout or override" | a lower source kept sending while overridden | stop it or send neutral |
+| `speed limited to the measured 0.75 m/s` | command above the table | expected; tables end at 15 % |
+| `cmd_vel ignored: this car cannot turn at zero speed` | yaw rate with `linear.x = 0` | send a speed with the turn |
+| Commands from the laptop arrive late or the car stops briefly | Wi-Fi delay > 150 ms or link stall > 0.6 s | expected safety behaviour; pause the publisher 0.5 s, check the network |
+| 0.33 s stalls when a ROS program starts | synchronous FastDDS publishing | set `RMW_FASTRTPS_PUBLICATION_MODE=ASYNCHRONOUS` (README) |
+| Dashboard API answers 423 `locked` | throttle locked | send throttle 0 or unlock (above) |
+| Dashboard API answers 409 `busy` | keyboard/RQT has priority or another client drives | release the other source |
+| `/scan` missing or `no_data` | LiDAR USB dropout | stop and restart `lidar.launch.py` |
+| Jetson disk full | `raw_tx_logging: true` left on | set it to false; delete old ROS logs in `~/.ros/log` |
