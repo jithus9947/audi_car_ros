@@ -2,9 +2,9 @@
 <!--
   Minimal static description for visualization only. It does not command hardware.
   Axle separation is the original AADC software default (0.370 m), not a surveyed
-  vehicle measurement. The five rear/side ultrasonic poses and lidar pose are from
-  the GPL reference launch and remain unverified on this vehicle. All other sensor
-  poses and wheel track/diameters are intentionally zero/unmodelled pending survey.
+  vehicle measurement (measured wheelbase: 0.360 m). No sensor pose has been measured
+  on this car: all sensor frames are placeholders at base_link (0 0 0) pending survey.
+  Wheel track and diameter are not modelled.
 -->
 <robot name="audi_aadc">
   <link name="base_link"/>
@@ -31,10 +31,10 @@
   <link name="front_camera_link"/><joint name="front_camera_joint" type="fixed"><parent link="base_link"/><child link="front_camera_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
   <link name="imu_link"/><joint name="imu_joint" type="fixed"><parent link="base_link"/><child link="imu_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
 
-  <!-- Reference-only transform: ros_adas2019/launch/vehicle.py. -->
+  <!-- LiDAR mounting pose not measured on this car: placeholder at base_link. -->
   <link name="lidar_link"/><joint name="lidar_joint" type="fixed"><parent link="base_link"/><child link="lidar_link"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
 
-  <!-- Five source-backed but unverified rear/side ultrasonic mounting transforms. -->
+  <!-- Rear/side ultrasonic mounting poses not measured on this car: placeholders at base_link. -->
   <link name="base_link_ultrasonic_side_left"/><joint name="ultrasonic_side_left_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_side_left"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
   <link name="base_link_ultrasonic_rear_left"/><joint name="ultrasonic_rear_left_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_rear_left"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
   <link name="base_link_ultrasonic_rear_center"/><joint name="ultrasonic_rear_center_joint" type="fixed"><parent link="base_link"/><child link="base_link_ultrasonic_rear_center"/><origin xyz="0 0 0" rpy="0 0 0"/></joint>
