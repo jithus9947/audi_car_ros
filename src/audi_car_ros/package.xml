@@ -2,7 +2,7 @@
 <package format="3">
   <name>audi_car_ros</name><version>0.1.0</version>
   <description>ROS 2 (Jazzy and Foxy) drivers for the legacy Audi AADC model car: actuator, sensors and teleoperation over the original Arduino serial protocol.</description>
-  <maintainer email="maintainers@example.com">Audi Car ROS Maintainers</maintainer><license>BSD-4-Clause</license>
+  <maintainer email="jithus9947@users.noreply.github.com">Abhijith B</maintainer><license>MIT</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend><exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>geometry_msgs</exec_depend><exec_depend>ackermann_msgs</exec_depend>

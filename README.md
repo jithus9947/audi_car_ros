@@ -93,4 +93,4 @@ Current state: [CONTINUATION.md](CONTINUATION.md); history: [CHANGELOG.md](CHANG
 
 The serial protocol was reconstructed from the original AADC host software (© Audi Electronics Venture GmbH); no
 original code or firmware is included. Developed by Abhijith B with AI assistance (Anthropic Claude Code, OpenAI
-Codex). Licence under review (`package.xml`).
+Codex). Licensed under the MIT License ([LICENSE](LICENSE)); the Android Gradle wrapper is Apache-2.0.
