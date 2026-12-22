@@ -147,6 +147,8 @@ ros2 topic hz /ultrasonic/rear_center
 
 Other fitted channels: `rear_center_left`, `rear_center_right`, `side_right` under `/ultrasonic/`. All are `sensor_msgs/msg/Range` in metres. No actuator is required.
 
+These five channels are the ones physically verified on this vehicle. The protocol defines further ultrasonic identifiers (for example `rear_left`, `rear_right` and front sensors); they are not fitted or not verified here and should not be expected to publish.
+
 ### 3. IMU, encoders and measured speed
 
 ```bash
